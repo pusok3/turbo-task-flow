@@ -1,0 +1,9 @@
+{
+  "packageName": "com.pusok3.turbotaskflow",
+  "folderUrl": "https://drive.google.com/drive/folders/1HOeMKsxXYZjAhilSkWifopCt4V9Bvlo-",
+  "folderId": "1HOeMKsxXYZjAhilSkWifopCt4V9Bvlo-",
+  "apkFileName": "app-release.apk",
+  "manifestFileName": "latest.json",
+  "reactNativeArchitectures": "arm64-v8a",
+  "releaseCertificateSha256": "55:9F:DF:CD:FC:C9:ED:DA:E5:43:34:A6:32:F2:A4:18:3A:0E:A8:DB:4E:7E:F7:B0:A9:01:05:7D:6E:9D:C0:19"
+}

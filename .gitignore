@@ -1,0 +1,25 @@
+# Dependencies and generated project files
+node_modules/
+.expo/
+android/
+ios/
+dist/
+web-build/
+*.log
+
+# Local environment files. Never commit credentials.
+.env
+.env.local
+.env.release.local
+.env*.local
+
+# Signing identity and private credentials
+release-credentials/
+*.keystore
+*.jks
+*.p12
+
+# Toolchains and caches
+.toolchain/
+.gradle/
+.DS_Store

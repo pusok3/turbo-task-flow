@@ -1,0 +1,1044 @@
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import {
+  Archive,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  MoreHorizontal,
+  PauseCircle,
+  Pencil,
+  PlayCircle,
+  Plus,
+  RotateCcw,
+  Trash2,
+} from 'lucide-react-native';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { Artwork, ArtworkOrFallback } from '@/components/Artwork';
+import { ImagePreviewModal } from '@/components/ImagePreviewModal';
+import { StepEditorSheet } from '@/components/StepEditorSheet';
+import { useToast } from '@/components/ToastProvider';
+import {
+  AppTextInput,
+  BottomSheet,
+  Button,
+  EmptyState,
+  FieldLabel,
+  HelperText,
+  IconButton,
+  InlineNotice,
+  LoadingBlock,
+  ProgressSegments,
+  Screen,
+  ScreenHeader,
+  TagLabel,
+  TapeAccent,
+} from '@/components/ui';
+import { getAttachmentUriMap, getTaskWithSteps } from '@/db/queries';
+import type { InstanceStep, TaskWithSteps } from '@/domain/models';
+import { progressCount } from '@/domain/models';
+import { formatDate } from '@/lib/format';
+import { useLiveData } from '@/hooks/useLiveData';
+import {
+  actionAddAdhocStep,
+  actionArchiveTask,
+  actionDeleteAdhocStep,
+  actionDeleteTask,
+  actionMarkTaskComplete,
+  actionRenameTask,
+  actionRepeatTask,
+  actionSetTaskPaused,
+  actionToggleStep,
+  actionUpdateInstanceStep,
+} from '@/state/dataActions';
+import { useTheme } from '@/theme/ThemeProvider';
+
+type TaskScreenData = {
+  task: TaskWithSteps | null;
+  imageUris: Record<string, string>;
+};
+
+const EMPTY: TaskScreenData = { task: null, imageUris: {} };
+
+type StepEditorState =
+  | { mode: 'new' }
+  | { mode: 'edit'; stepId: string }
+  | null;
+
+type Working = 'complete' | 'repeat' | 'pause' | 'archive' | 'delete' | 'rename' | null;
+
+function CheckControl({
+  checked,
+  disabled,
+  label,
+  onPress,
+}: {
+  checked: boolean;
+  disabled?: boolean;
+  label: string;
+  onPress: () => void;
+}) {
+  const { colors } = useTheme();
+  return (
+    <Pressable
+      accessibilityRole="checkbox"
+      accessibilityLabel={label}
+      accessibilityState={{ checked, disabled: Boolean(disabled) }}
+      disabled={disabled}
+      onPress={onPress}
+      hitSlop={2}
+      android_ripple={{ color: colors.accentSoft, borderless: true, radius: 24 }}
+      style={({ pressed }) => [
+        styles.checkTap,
+        { opacity: disabled ? 0.72 : pressed ? 0.65 : 1 },
+      ]}>
+      <View
+        style={{
+          width: 28,
+          height: 28,
+          borderRadius: 8,
+          borderWidth: 2,
+          borderColor: checked ? colors.accent : colors.borderStrong,
+          backgroundColor: checked ? colors.accent : 'transparent',
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}>
+        {checked ? <Check size={19} color={colors.onAccent} strokeWidth={3.2} /> : null}
+      </View>
+    </Pressable>
+  );
+}
+
+export default function TaskScreen() {
+  const router = useRouter();
+  const params = useLocalSearchParams<{ id?: string | string[] }>();
+  const id = Array.isArray(params.id) ? params.id[0] : (params.id ?? '');
+  const { colors, spacing, typography, radii } = useTheme();
+  const { showToast } = useToast();
+  const insets = useSafeAreaInsets();
+
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
+  const [editTitle, setEditTitle] = useState('');
+  const [editNote, setEditNote] = useState('');
+  const [editSaving, setEditSaving] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [stepEditor, setStepEditor] = useState<StepEditorState>(null);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [pendingChecks, setPendingChecks] = useState<Record<string, boolean>>({});
+  const [previewStep, setPreviewStep] = useState<InstanceStep | null>(null);
+  const [working, setWorking] = useState<Working>(null);
+
+  const load = useCallback(async (): Promise<TaskScreenData> => {
+    if (!id) return EMPTY;
+    const [task, imageUris] = await Promise.all([getTaskWithSteps(id), getAttachmentUriMap()]);
+    return { task, imageUris };
+  }, [id]);
+  const { data, loading, error, reload } = useLiveData(load, EMPTY, id);
+  const task = data.task;
+
+  const effectiveSteps = useMemo<InstanceStep[]>(() => {
+    if (!task) return [];
+    return task.steps.map((step) => {
+      const patch = pendingChecks[step.id];
+      return patch === undefined ? step : { ...step, checked: patch };
+    });
+  }, [pendingChecks, task]);
+
+  useEffect(() => {
+    setPendingChecks((current) => {
+      if (!task) return Object.keys(current).length ? {} : current;
+      const liveIds = new Set(task.steps.map((step) => step.id));
+      let changed = false;
+      const next = { ...current };
+      for (const key of Object.keys(next)) {
+        if (!liveIds.has(key)) {
+          delete next[key];
+          changed = true;
+          continue;
+        }
+        const row = task.steps.find((step) => step.id === key);
+        if (row && row.checked === next[key]) {
+          delete next[key];
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
+  }, [task]);
+
+  const progress = progressCount(effectiveSteps);
+  const editable = task?.status === 'active' || task?.status === 'paused';
+  const allDone = progress.total > 0 && progress.checked === progress.total;
+  const nextStepId = editable ? (effectiveSteps.find((step) => !step.checked)?.id ?? null) : null;
+  const hasPendingChecks = Object.keys(pendingChecks).length > 0;
+  const readOnly = Boolean(task && !editable);
+
+  const subtitle = task
+    ? task.status === 'completed'
+      ? `Completed ${formatDate(task.completedAt)} · ${task.sourceTemplateTitle}`
+      : task.status === 'archived'
+        ? `Archived · ${task.sourceTemplateTitle}`
+        : task.status === 'paused'
+          ? `Paused · ${task.sourceTemplateTitle}`
+          : `${task.sourceTemplateTitle} · ${task.categoryLabel}`
+    : '';
+
+  const goBack = () => {
+    if (router.canGoBack()) router.back();
+    else router.replace('/');
+  };
+
+  const handleToggle = async (step: InstanceStep) => {
+    if (!task || readOnly) return;
+    const index = effectiveSteps.findIndex((entry) => entry.id === step.id);
+    const currentChecked = effectiveSteps[index]?.checked ?? step.checked;
+    const target = !currentChecked;
+    const earlierOpen =
+      target && effectiveSteps.slice(0, Math.max(0, index)).some((entry) => !entry.checked);
+    setPendingChecks((current) => ({ ...current, [step.id]: target }));
+    try {
+      await actionToggleStep(step.id, target);
+      if (earlierOpen) {
+        showToast('Heads up — an earlier step is still open.');
+      }
+    } catch (toggleError) {
+      setPendingChecks((current) => {
+        const next = { ...current };
+        delete next[step.id];
+        return next;
+      });
+      showToast(
+        toggleError instanceof Error ? toggleError.message : 'The step could not be updated.',
+        'danger',
+      );
+    }
+  };
+
+  const runMarkComplete = async () => {
+    if (!task || working) return;
+    setWorking('complete');
+    try {
+      await actionMarkTaskComplete(task.id);
+      showToast('Task completed and saved to History', 'success');
+      router.replace('/(tabs)/history');
+    } catch (completeError) {
+      showToast(
+        completeError instanceof Error ? completeError.message : 'The task could not be completed.',
+        'danger',
+      );
+    } finally {
+      setWorking(null);
+    }
+  };
+
+  const runRepeat = async (completeOriginal: boolean) => {
+    if (!task || working) return;
+    setWorking('repeat');
+    try {
+      const newTaskId = await actionRepeatTask(task.id, completeOriginal);
+      showToast('Fresh checklist started', 'success');
+      router.replace(`/task/${newTaskId}`);
+    } catch (repeatError) {
+      showToast(
+        repeatError instanceof Error ? repeatError.message : 'A fresh checklist could not be started.',
+        'danger',
+      );
+    } finally {
+      setWorking(null);
+    }
+  };
+
+  const handleRepeatPress = () => {
+    if (!task || working) return;
+    setMenuOpen(false);
+    if (task.status === 'active' || task.status === 'paused') {
+      Alert.alert(
+        'Finish this task and start again?',
+        'The current task will be marked complete and saved in History first. A fresh, unchecked copy will then open.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Complete & Start Fresh',
+            onPress: () => {
+              runRepeat(true).catch(() => undefined);
+            },
+          },
+        ],
+      );
+    } else {
+      runRepeat(false).catch(() => undefined);
+    }
+  };
+
+  const handlePauseToggle = async () => {
+    if (!task || working) return;
+    setMenuOpen(false);
+    setWorking('pause');
+    try {
+      await actionSetTaskPaused(task.id, task.status === 'active');
+      showToast(task.status === 'active' ? 'Task paused' : 'Task resumed', 'success');
+    } catch (pauseError) {
+      showToast(
+        pauseError instanceof Error ? pauseError.message : 'The task could not be updated.',
+        'danger',
+      );
+    } finally {
+      setWorking(null);
+    }
+  };
+
+  const handleArchive = () => {
+    if (!task || working) return;
+    setMenuOpen(false);
+    Alert.alert(
+      'Archive this task?',
+      'It will move to History with its current progress. You can still read it or repeat it from there.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Archive',
+          onPress: () => {
+            setWorking('archive');
+            actionArchiveTask(task.id)
+              .then(() => {
+                showToast('Task archived', 'success');
+                router.replace('/(tabs)/history');
+              })
+              .catch((archiveError) => {
+                showToast(
+                  archiveError instanceof Error ? archiveError.message : 'The task could not be archived.',
+                  'danger',
+                );
+              })
+              .finally(() => setWorking(null));
+          },
+        },
+      ],
+    );
+  };
+
+  const handleDelete = () => {
+    if (!task || working) return;
+    setMenuOpen(false);
+    Alert.alert(
+      'Delete this task?',
+      'The task and its checklist progress will be removed from this device and from synced data. Templates and other tasks are not affected.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => {
+            setWorking('delete');
+            actionDeleteTask(task.id)
+              .then(() => {
+                showToast('Task deleted', 'success');
+                if (router.canGoBack()) router.back();
+                else router.replace('/');
+              })
+              .catch((deleteError) => {
+                showToast(
+                  deleteError instanceof Error ? deleteError.message : 'The task could not be deleted.',
+                  'danger',
+                );
+              })
+              .finally(() => setWorking(null));
+          },
+        },
+      ],
+    );
+  };
+
+  const openRename = () => {
+    if (!task) return;
+    setMenuOpen(false);
+    setEditTitle(task.title);
+    setEditNote(task.instanceNote);
+    setEditError(null);
+    setEditOpen(true);
+  };
+
+  const handleSaveEdit = async () => {
+    if (!task || editSaving) return;
+    const title = editTitle.replace(/\s+/g, ' ').trim();
+    if (!title) {
+      setEditError('Give this task a title.');
+      return;
+    }
+    setEditSaving(true);
+    setEditError(null);
+    try {
+      await actionRenameTask(task.id, title, editNote);
+      setEditOpen(false);
+      showToast('Task updated', 'success');
+    } catch (renameError) {
+      setEditError(
+        renameError instanceof Error ? renameError.message : 'The task could not be updated.',
+      );
+    } finally {
+      setEditSaving(false);
+    }
+  };
+
+  const handleRemoveAdhoc = (step: InstanceStep) => {
+    if (!task) return;
+    Alert.alert(
+      'Remove this step?',
+      'This ad-hoc step is removed from this task only. The template and your other tasks are not changed.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Remove',
+          style: 'destructive',
+          onPress: () => {
+            actionDeleteAdhocStep(step.id)
+              .then(() => showToast('Step removed from this task', 'success'))
+              .catch((removeError) => {
+                showToast(
+                  removeError instanceof Error ? removeError.message : 'The step could not be removed.',
+                  'danger',
+                );
+              });
+          },
+        },
+      ],
+    );
+  };
+
+  if (loading) {
+    return (
+      <Screen>
+        <ScreenHeader title="Task" onBack={goBack} />
+        <LoadingBlock label="Loading task…" />
+      </Screen>
+    );
+  }
+
+  if (error) {
+    return (
+      <Screen>
+        <ScreenHeader title="Task" onBack={goBack} />
+        <View style={{ padding: spacing.lg, gap: spacing.md }}>
+          <InlineNotice tone="danger">{error}</InlineNotice>
+          <Button
+            label="Try again"
+            variant="secondary"
+            onPress={() => {
+              reload().catch(() => undefined);
+            }}
+          />
+        </View>
+      </Screen>
+    );
+  }
+
+  if (!task) {
+    return (
+      <Screen>
+        <ScreenHeader title="Task" onBack={goBack} />
+        <EmptyState
+          artKey="clapperboard"
+          title="Task not found"
+          body="It may have been deleted on this device or on another synced device."
+          actionLabel="Back to Tasks"
+          onAction={() => router.replace('/')}
+        />
+      </Screen>
+    );
+  }
+
+  const editingStepValue =
+    stepEditor?.mode === 'edit'
+      ? (() => {
+          const step = effectiveSteps.find((entry) => entry.id === stepEditor.stepId);
+          return step
+            ? {
+                title: step.title,
+                notes: step.notes,
+                assetKey: step.assetKey,
+                customImageId: step.customImageId,
+              }
+            : null;
+        })()
+      : null;
+
+  const archivedIncomplete = task.status === 'archived' && !allDone;
+  const editableHero = editable && allDone;
+  const historyHero = !editable && allDone;
+  const stepWord = progress.total === 1 ? 'step' : 'steps';
+
+  return (
+    <Screen>
+      <ScreenHeader
+        title={task.title}
+        subtitle={subtitle}
+        onBack={goBack}
+        right={
+          <IconButton
+            icon={MoreHorizontal}
+            label="Task actions"
+            onPress={() => setMenuOpen(true)}
+            testID="task-actions"
+          />
+        }
+      />
+
+      <View
+        style={{
+          paddingHorizontal: spacing.lg,
+          paddingTop: 2,
+          paddingBottom: spacing.md,
+          borderBottomWidth: StyleSheet.hairlineWidth,
+          borderBottomColor: colors.border,
+          backgroundColor: colors.background,
+        }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.md }}>
+          <ProgressSegments
+            checked={progress.checked}
+            total={progress.total}
+            height={12}
+            style={{ flex: 1 }}
+          />
+          <Text style={[typography.label, { color: colors.text }]}>
+            {progress.checked} / {progress.total}
+          </Text>
+        </View>
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: spacing.sm,
+            marginTop: 6,
+          }}>
+          <Text style={[typography.tiny, { color: colors.textSubtle, flex: 1 }]}>
+            {readOnly ? 'Reviewing saved checklist' : 'Progress saves automatically'}
+          </Text>
+          {task.status === 'paused' ? (
+            <Text style={[typography.tiny, { color: colors.warning, fontWeight: '800' }]}>
+              PAUSED
+            </Text>
+          ) : null}
+          {task.status === 'completed' ? (
+            <Text style={[typography.tiny, { color: colors.success, fontWeight: '800' }]}>
+              COMPLETED
+            </Text>
+          ) : null}
+          {task.status === 'archived' ? (
+            <Text style={[typography.tiny, { color: colors.textMuted, fontWeight: '800' }]}>
+              ARCHIVED
+            </Text>
+          ) : null}
+        </View>
+      </View>
+
+      <ScrollView
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={{
+          paddingHorizontal: spacing.lg,
+          paddingTop: spacing.lg,
+          paddingBottom: insets.bottom + 44,
+        }}>
+        {editableHero || historyHero ? (
+          <View style={{ alignItems: 'center', marginBottom: spacing.xl }}>
+            <View style={{ position: 'relative' }}>
+              <TapeAccent
+                style={{ position: 'absolute', top: 2, right: -28 }}
+                width={78}
+                height={20}
+                rotate="18deg"
+              />
+              <Artwork
+                assetKey="completion-crt"
+                size={170}
+                rounded={20}
+                background="muted"
+              />
+            </View>
+            <View style={{ marginTop: -8 }}>
+              <TagLabel
+                label={task.status === 'archived' ? 'Archived' : 'All Done!'}
+                rotate="-4deg"
+              />
+            </View>
+            <Text
+              style={[
+                typography.heading,
+                { color: colors.text, textAlign: 'center', marginTop: spacing.md },
+              ]}>
+              {task.status === 'completed'
+                ? `Completed ${formatDate(task.completedAt)}`
+                : task.status === 'archived'
+                  ? `All ${progress.total} ${stepWord} were checked before archiving.`
+                  : `You completed all ${progress.total} ${stepWord}.`}
+            </Text>
+            <View style={{ alignSelf: 'stretch', gap: spacing.sm, marginTop: spacing.lg }}>
+              {editableHero ? (
+                <Button
+                  label="Mark as Complete"
+                  icon={Check}
+                  onPress={() => {
+                    runMarkComplete().catch(() => undefined);
+                  }}
+                  loading={working === 'complete'}
+                  disabled={hasPendingChecks || (working !== null && working !== 'complete')}
+                  testID="mark-complete"
+                />
+              ) : null}
+              <Button
+                label="Do This Task Again"
+                icon={RotateCcw}
+                variant={editableHero ? 'secondary' : 'primary'}
+                onPress={handleRepeatPress}
+                loading={working === 'repeat'}
+                disabled={working !== null && working !== 'repeat'}
+                testID="do-again"
+              />
+            </View>
+            {task.status === 'completed' ? (
+              <HelperText style={{ textAlign: 'center', marginTop: spacing.sm }}>
+                This task stays in History. Repeating it creates a fresh, unchecked copy.
+              </HelperText>
+            ) : null}
+          </View>
+        ) : null}
+
+        {archivedIncomplete ? (
+          <View
+            style={{
+              borderRadius: radii.lg,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: colors.border,
+              backgroundColor: colors.surface,
+              padding: spacing.lg,
+              gap: spacing.md,
+              marginBottom: spacing.xl,
+            }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.md }}>
+              <Artwork
+                assetKey={task.coverAsset}
+                customUri={
+                  task.customImageId ? (data.imageUris[task.customImageId] ?? null) : null
+                }
+                size={76}
+                rounded={12}
+                background="muted"
+              />
+              <View style={{ flex: 1 }}>
+                <TagLabel label="Archived" tone="muted" rotate="-2deg" />
+                <Text style={[typography.heading, { color: colors.text, marginTop: spacing.sm }]}>
+                  {progress.checked} of {progress.total} steps checked
+                </Text>
+              </View>
+            </View>
+            <Text style={[typography.small, { color: colors.textMuted }]}>
+              This task was archived before every step was checked. Start a fresh checklist from
+              the current template, or repeat the saved snapshot if the template is gone.
+            </Text>
+            <Button
+              label="Do This Task Again"
+              icon={RotateCcw}
+              onPress={handleRepeatPress}
+              loading={working === 'repeat'}
+              disabled={working !== null && working !== 'repeat'}
+              testID="do-again-archived"
+            />
+          </View>
+        ) : null}
+
+        {task.instanceNote ? (
+          <View
+            style={{
+              flexDirection: 'row',
+              gap: spacing.md,
+              borderRadius: radii.md,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: colors.border,
+              backgroundColor: colors.surface,
+              padding: spacing.md,
+              marginBottom: spacing.xl,
+            }}>
+            <View
+              style={{
+                width: 4,
+                borderRadius: 2,
+                backgroundColor: colors.accent,
+              }}
+            />
+            <View style={{ flex: 1 }}>
+              <Text style={[typography.caption, { color: colors.textSubtle }]}>TASK NOTE</Text>
+              <Text style={[typography.small, { color: colors.text, marginTop: 4 }]}>
+                {task.instanceNote}
+              </Text>
+            </View>
+          </View>
+        ) : null}
+
+        <View style={{ marginBottom: spacing.sm }}>
+          <Text style={[typography.caption, { color: colors.textSubtle }]}>
+            CHECKLIST ({progress.checked}/{progress.total})
+          </Text>
+        </View>
+
+        {progress.total === 0 ? (
+          <InlineNotice tone="info" style={{ marginBottom: spacing.md }}>
+            This task has no steps. Delete it, or add a step for this task from the ••• menu.
+          </InlineNotice>
+        ) : null}
+
+        {effectiveSteps.map((step) => {
+          const customUri = step.customImageId
+            ? (data.imageUris[step.customImageId] ?? null)
+            : null;
+          const hasDetails = Boolean(step.notes.trim() || step.customImageId);
+          const isExpanded = Boolean(expanded[step.id]);
+          const isNext = editable && nextStepId === step.id;
+          const isChecked = step.checked;
+          const titleContent = (
+            <View style={{ flex: 1, minWidth: 0, justifyContent: 'center' }}>
+              <Text
+                style={[
+                  typography.bodyStrong,
+                  {
+                    color: isChecked ? colors.textMuted : colors.text,
+                    textDecorationLine: isChecked ? 'line-through' : 'none',
+                    fontSize: 15.5,
+                    lineHeight: 21,
+                  },
+                ]}>
+                {step.title}
+              </Text>
+            </View>
+          );
+          return (
+            <View
+              key={step.id}
+              style={[
+                styles.stepCard,
+                {
+                  backgroundColor: isNext ? colors.accentSoft : colors.surface,
+                  borderColor: isNext ? colors.accent : colors.border,
+                  borderWidth: isNext ? 1.8 : StyleSheet.hairlineWidth,
+                  borderRadius: radii.md,
+                  opacity: isChecked && !isNext ? 0.78 : 1,
+                },
+              ]}>
+              {isNext ? (
+                <View pointerEvents="none" style={{ position: 'absolute', top: -9, left: 10 }}>
+                  <TagLabel label="Next" rotate="-3deg" />
+                </View>
+              ) : null}
+              <View style={{ flexDirection: 'row', alignItems: 'flex-start' }}>
+                <CheckControl
+                  checked={isChecked}
+                  disabled={readOnly}
+                  label={`${isChecked ? 'Uncheck' : 'Check'} ${step.title}`}
+                  onPress={() => {
+                    handleToggle(step).catch(() => undefined);
+                  }}
+                />
+                <Pressable
+                  accessibilityRole="imagebutton"
+                  accessibilityLabel={`Preview image for ${step.title}`}
+                  onPress={() => setPreviewStep(step)}
+                  style={({ pressed }) => [styles.stepArt, { opacity: pressed ? 0.7 : 1 }]}>
+                  <Artwork
+                    assetKey={step.assetKey}
+                    customUri={customUri}
+                    size={44}
+                    rounded={10}
+                    background="muted"
+                    decorative
+                  />
+                </Pressable>
+                <Pressable
+                  accessibilityRole={hasDetails ? 'button' : undefined}
+                  accessibilityLabel={
+                    hasDetails
+                      ? `${isExpanded ? 'Collapse' : 'Expand'} details for ${step.title}`
+                      : step.title
+                  }
+                  accessibilityState={
+                    hasDetails ? { expanded: isExpanded } : undefined
+                  }
+                  disabled={!hasDetails}
+                  onPress={() =>
+                    setExpanded((current) => ({ ...current, [step.id]: !current[step.id] }))
+                  }
+                  style={({ pressed }) => [
+                    styles.stepMain,
+                    { opacity: pressed && hasDetails ? 0.7 : 1 },
+                  ]}>
+                  {titleContent}
+                  {hasDetails ? (
+                    <View style={{ paddingLeft: 4 }}>
+                      {isExpanded ? (
+                        <ChevronUp size={18} color={colors.textSubtle} />
+                      ) : (
+                        <ChevronDown size={18} color={colors.textSubtle} />
+                      )}
+                    </View>
+                  ) : null}
+                </Pressable>
+              </View>
+
+              {hasDetails && isExpanded ? (
+                <View
+                  style={{
+                    marginLeft: 46,
+                    marginRight: 8,
+                    marginBottom: spacing.md,
+                    gap: spacing.sm,
+                  }}>
+                  {step.notes.trim() ? (
+                    <View
+                      style={{
+                        backgroundColor: colors.surfaceMuted,
+                        borderRadius: radii.sm,
+                        padding: spacing.md,
+                      }}>
+                      <Text style={[typography.caption, { color: colors.textSubtle }]}>
+                        INSTRUCTIONS
+                      </Text>
+                      <Text style={[typography.small, { color: colors.text, marginTop: 4 }]}>
+                        {step.notes}
+                      </Text>
+                    </View>
+                  ) : null}
+                  {step.customImageId ? (
+                    <Pressable
+                      accessibilityRole="imagebutton"
+                      accessibilityLabel={`Open image preview for ${step.title}`}
+                      onPress={() => setPreviewStep(step)}
+                      style={({ pressed }) => [{ opacity: pressed ? 0.75 : 1 }]}>
+                      <ArtworkOrFallback
+                        customUri={customUri}
+                        height={168}
+                        rounded={12}
+                      />
+                    </Pressable>
+                  ) : null}
+                  {editable ? (
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }}>
+                      <Button
+                        label="Edit Step"
+                        icon={Pencil}
+                        variant="secondary"
+                        compact
+                        onPress={() => {
+                          setMenuOpen(false);
+                          setStepEditor({ mode: 'edit', stepId: step.id });
+                        }}
+                      />
+                      {step.sourceStepId === null ? (
+                        <Button
+                          label="Remove Step"
+                          icon={Trash2}
+                          variant="danger"
+                          compact
+                          onPress={() => handleRemoveAdhoc(step)}
+                        />
+                      ) : null}
+                    </View>
+                  ) : null}
+                </View>
+              ) : null}
+            </View>
+          );
+        })}
+
+        <HelperText style={{ marginTop: spacing.xs, marginBottom: spacing.lg }}>
+          Steps can be checked in any order. If an earlier step is still open, you’ll get a gentle
+          reminder — never a block.
+        </HelperText>
+      </ScrollView>
+
+      <BottomSheet visible={menuOpen} onClose={() => setMenuOpen(false)} title="Task actions">
+        <View style={{ gap: spacing.sm, paddingBottom: spacing.sm }}>
+          {editable ? (
+            <>
+              <Button
+                label="Rename / Edit Note"
+                icon={Pencil}
+                variant="secondary"
+                onPress={openRename}
+                disabled={working !== null}
+              />
+              <Button
+                label={task.status === 'active' ? 'Pause Task' : 'Resume Task'}
+                icon={task.status === 'active' ? PauseCircle : PlayCircle}
+                variant="secondary"
+                onPress={() => {
+                  handlePauseToggle().catch(() => undefined);
+                }}
+                loading={working === 'pause'}
+                disabled={working !== null && working !== 'pause'}
+              />
+              <Button
+                label="Add Step to This Task"
+                icon={Plus}
+                variant="secondary"
+                onPress={() => {
+                  setMenuOpen(false);
+                  setStepEditor({ mode: 'new' });
+                }}
+                disabled={working !== null}
+              />
+              <Button
+                label="Archive Task"
+                icon={Archive}
+                variant="secondary"
+                onPress={handleArchive}
+                disabled={working !== null}
+              />
+            </>
+          ) : (
+            <Button
+              label="Do This Task Again"
+              icon={RotateCcw}
+              onPress={handleRepeatPress}
+              loading={working === 'repeat'}
+              disabled={working !== null && working !== 'repeat'}
+            />
+          )}
+          <Button
+            label="Delete Task"
+            icon={Trash2}
+            variant="danger"
+            onPress={handleDelete}
+            disabled={working !== null}
+          />
+        </View>
+      </BottomSheet>
+
+      <BottomSheet
+        visible={editOpen}
+        onClose={() => {
+          if (!editSaving) setEditOpen(false);
+        }}
+        title="Rename task"
+        footer={
+          <View style={{ flexDirection: 'row', gap: 10 }}>
+            <Button
+              label="Cancel"
+              variant="secondary"
+              onPress={() => setEditOpen(false)}
+              disabled={editSaving}
+              style={{ flex: 1 }}
+            />
+            <Button
+              label="Save"
+              onPress={() => {
+                handleSaveEdit().catch(() => undefined);
+              }}
+              loading={editSaving}
+              disabled={!editTitle.trim()}
+              style={{ flex: 1.2 }}
+            />
+          </View>
+        }>
+        <View style={{ gap: spacing.sm }}>
+          <FieldLabel>Project title</FieldLabel>
+          <AppTextInput
+            value={editTitle}
+            onChangeText={setEditTitle}
+            placeholder="Project title"
+            accessibilityLabel="Project title"
+            maxLength={120}
+          />
+          <FieldLabel>Task note (optional)</FieldLabel>
+          <AppTextInput
+            value={editNote}
+            onChangeText={setEditNote}
+            placeholder="A note for this run only, e.g. which fabric you used."
+            accessibilityLabel="Task note"
+            multiline
+            maxLength={4000}
+            style={{ minHeight: 110 }}
+          />
+          <HelperText>
+            This note belongs to this task alone. It never changes the template or its steps.
+          </HelperText>
+          {editError ? <InlineNotice tone="danger">{editError}</InlineNotice> : null}
+        </View>
+      </BottomSheet>
+
+      <StepEditorSheet
+        visible={stepEditor !== null}
+        title={stepEditor?.mode === 'new' ? 'Add step to this task' : 'Edit step in this task'}
+        initialValue={
+          editingStepValue ?? { title: '', notes: '', assetKey: null, customImageId: null }
+        }
+        imageUris={data.imageUris}
+        contextNote="This change applies only to this task. The template and your other tasks stay untouched."
+        submitLabel={stepEditor?.mode === 'new' ? 'Add Step' : 'Save Step'}
+        onClose={() => setStepEditor(null)}
+        onSubmit={async (value) => {
+          if (!task || !stepEditor) return;
+          if (stepEditor.mode === 'new') {
+            await actionAddAdhocStep(task.id, {
+              title: value.title,
+              notes: value.notes,
+              assetKey: value.assetKey,
+              customImageId: value.customImageId,
+            });
+          } else {
+            await actionUpdateInstanceStep(stepEditor.stepId, {
+              title: value.title,
+              notes: value.notes,
+              assetKey: value.assetKey,
+              customImageId: value.customImageId,
+            });
+          }
+        }}
+      />
+
+      <ImagePreviewModal
+        visible={previewStep !== null}
+        onClose={() => setPreviewStep(null)}
+        assetKey={previewStep?.assetKey}
+        customUri={
+          previewStep?.customImageId
+            ? (data.imageUris[previewStep.customImageId] ?? null)
+            : null
+        }
+        title={previewStep?.title ?? 'Step image'}
+        caption={
+          previewStep
+            ? previewStep.notes ||
+              'Optional illustration for this step. The compact artwork stays beside the title.'
+            : undefined
+        }
+      />
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  checkTap: {
+    width: 48,
+    height: 52,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepArt: {
+    width: 48,
+    height: 52,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepMain: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 52,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingRight: 4,
+  },
+  stepCard: {
+    marginBottom: 14,
+    paddingTop: 0,
+  },
+});

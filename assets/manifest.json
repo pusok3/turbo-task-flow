@@ -1,0 +1,66 @@
+{
+  "video-editing": {
+    "sticker": "assets/stickers/video-editing.png",
+    "tile": "assets/tiles/video-editing.png"
+  },
+  "work-jacket": {
+    "sticker": "assets/stickers/work-jacket.png",
+    "tile": "assets/tiles/work-jacket.png"
+  },
+  "camera": {
+    "sticker": "assets/stickers/camera.png",
+    "tile": "assets/tiles/camera.png"
+  },
+  "pattern-making": {
+    "sticker": "assets/stickers/pattern-making.png",
+    "tile": "assets/tiles/pattern-making.png"
+  },
+  "microphone": {
+    "sticker": "assets/stickers/microphone.png",
+    "tile": "assets/tiles/microphone.png"
+  },
+  "folder": {
+    "sticker": "assets/stickers/folder.png",
+    "tile": "assets/tiles/folder.png"
+  },
+  "scissors": {
+    "sticker": "assets/stickers/scissors.png",
+    "tile": "assets/tiles/scissors.png"
+  },
+  "color-grading": {
+    "sticker": "assets/stickers/color-grading.png",
+    "tile": "assets/tiles/color-grading.png"
+  },
+  "captions": {
+    "sticker": "assets/stickers/captions.png",
+    "tile": "assets/tiles/captions.png"
+  },
+  "audio-waveform": {
+    "sticker": "assets/stickers/audio-waveform.png",
+    "tile": "assets/tiles/audio-waveform.png"
+  },
+  "sewing-machine": {
+    "sticker": "assets/stickers/sewing-machine.png",
+    "tile": "assets/tiles/sewing-machine.png"
+  },
+  "needle-thread": {
+    "sticker": "assets/stickers/needle-thread.png",
+    "tile": "assets/tiles/needle-thread.png"
+  },
+  "iron": {
+    "sticker": "assets/stickers/iron.png",
+    "tile": "assets/tiles/iron.png"
+  },
+  "clapperboard": {
+    "sticker": "assets/stickers/clapperboard.png",
+    "tile": "assets/tiles/clapperboard.png"
+  },
+  "completion-crt": {
+    "sticker": "assets/stickers/completion-crt.png",
+    "tile": "assets/tiles/completion-crt.png"
+  },
+  "denim-tools": {
+    "sticker": "assets/stickers/denim-tools.png",
+    "tile": "assets/tiles/denim-tools.png"
+  }
+}
