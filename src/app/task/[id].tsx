@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  ImageIcon,
   MoreHorizontal,
   PauseCircle,
   Pencil,
@@ -13,10 +14,13 @@ import {
   Trash2,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { DEFAULT_TASK_IMAGE_ART_KEY } from '@/assets/art';
 import { Artwork, ArtworkOrFallback } from '@/components/Artwork';
+import { ArtworkPickerContent } from '@/components/ArtworkPickerContent';
+import { useDialog } from '@/components/DialogProvider';
 import { ImagePreviewModal } from '@/components/ImagePreviewModal';
 import { StepEditorSheet } from '@/components/StepEditorSheet';
 import { useToast } from '@/components/ToastProvider';
@@ -37,6 +41,7 @@ import {
   TapeAccent,
 } from '@/components/ui';
 import { getAttachmentUriMap, getTaskWithSteps } from '@/db/queries';
+import { MAX_SUBTASK_LAYERS, buildChecklistTree } from '@/domain/checklistTree';
 import type { InstanceStep, TaskWithSteps } from '@/domain/models';
 import { progressCount } from '@/domain/models';
 import { formatDate } from '@/lib/format';
@@ -52,6 +57,7 @@ import {
   actionSetTaskPaused,
   actionToggleStep,
   actionUpdateInstanceStep,
+  actionUpdateTaskCover,
 } from '@/state/dataActions';
 import { useTheme } from '@/theme/ThemeProvider';
 
@@ -63,7 +69,7 @@ type TaskScreenData = {
 const EMPTY: TaskScreenData = { task: null, imageUris: {} };
 
 type StepEditorState =
-  | { mode: 'new' }
+  | { mode: 'new'; parentStepId: string | null }
   | { mode: 'edit'; stepId: string }
   | null;
 
@@ -117,6 +123,7 @@ export default function TaskScreen() {
   const id = Array.isArray(params.id) ? params.id[0] : (params.id ?? '');
   const { colors, spacing, typography, radii } = useTheme();
   const { showToast } = useToast();
+  const { showDialog } = useDialog();
   const insets = useSafeAreaInsets();
 
   const [menuOpen, setMenuOpen] = useState(false);
@@ -126,6 +133,7 @@ export default function TaskScreen() {
   const [editSaving, setEditSaving] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [stepEditor, setStepEditor] = useState<StepEditorState>(null);
+  const [taskImageOpen, setTaskImageOpen] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [pendingChecks, setPendingChecks] = useState<Record<string, boolean>>({});
   const [previewStep, setPreviewStep] = useState<InstanceStep | null>(null);
@@ -170,9 +178,16 @@ export default function TaskScreen() {
   }, [task]);
 
   const progress = progressCount(effectiveSteps);
+  const tree = useMemo(() => buildChecklistTree(effectiveSteps), [effectiveSteps]);
   const editable = task?.status === 'active' || task?.status === 'paused';
   const allDone = progress.total > 0 && progress.checked === progress.total;
-  const nextStepId = editable ? (effectiveSteps.find((step) => !step.checked)?.id ?? null) : null;
+  const effectiveById = useMemo(
+    () => new Map(effectiveSteps.map((step) => [step.id, step])),
+    [effectiveSteps],
+  );
+  const nextStepId = editable
+    ? (tree.completionOrder.find((id) => !effectiveById.get(id)?.checked) ?? null)
+    : null;
   const hasPendingChecks = Object.keys(pendingChecks).length > 0;
   const readOnly = Boolean(task && !editable);
 
@@ -193,11 +208,13 @@ export default function TaskScreen() {
 
   const handleToggle = async (step: InstanceStep) => {
     if (!task || readOnly) return;
-    const index = effectiveSteps.findIndex((entry) => entry.id === step.id);
-    const currentChecked = effectiveSteps[index]?.checked ?? step.checked;
+    const index = tree.completionOrder.indexOf(step.id);
+    const currentChecked = effectiveById.get(step.id)?.checked ?? step.checked;
     const target = !currentChecked;
     const earlierOpen =
-      target && effectiveSteps.slice(0, Math.max(0, index)).some((entry) => !entry.checked);
+      target &&
+      index > 0 &&
+      tree.completionOrder.slice(0, index).some((id) => !effectiveById.get(id)?.checked);
     setPendingChecks((current) => ({ ...current, [step.id]: target }));
     try {
       await actionToggleStep(step.id, target);
@@ -255,19 +272,16 @@ export default function TaskScreen() {
     if (!task || working) return;
     setMenuOpen(false);
     if (task.status === 'active' || task.status === 'paused') {
-      Alert.alert(
-        'Finish this task and start again?',
-        'The current task will be marked complete and saved in History first. A fresh, unchecked copy will then open.',
-        [
-          { text: 'Cancel', style: 'cancel' },
-          {
-            text: 'Complete & Start Fresh',
-            onPress: () => {
-              runRepeat(true).catch(() => undefined);
-            },
-          },
-        ],
-      );
+      showDialog({
+        title: 'Finish this task and start again?',
+        message:
+          'The current task will be marked complete and saved in History first. A fresh, unchecked copy will then open.',
+        confirmLabel: 'Complete & Start Fresh',
+      })
+        .then((confirmed) => {
+          if (confirmed) runRepeat(true).catch(() => undefined);
+        })
+        .catch(() => undefined);
     } else {
       runRepeat(false).catch(() => undefined);
     }
@@ -293,63 +307,59 @@ export default function TaskScreen() {
   const handleArchive = () => {
     if (!task || working) return;
     setMenuOpen(false);
-    Alert.alert(
-      'Archive this task?',
-      'It will move to History with its current progress. You can still read it or repeat it from there.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Archive',
-          onPress: () => {
-            setWorking('archive');
-            actionArchiveTask(task.id)
-              .then(() => {
-                showToast('Task archived', 'success');
-                router.replace('/(tabs)/history');
-              })
-              .catch((archiveError) => {
-                showToast(
-                  archiveError instanceof Error ? archiveError.message : 'The task could not be archived.',
-                  'danger',
-                );
-              })
-              .finally(() => setWorking(null));
-          },
-        },
-      ],
-    );
+    showDialog({
+      title: 'Archive this task?',
+      message:
+        'It will move to History with its current progress. You can still read it or repeat it from there.',
+      confirmLabel: 'Archive',
+    })
+      .then((confirmed) => {
+        if (!confirmed) return;
+        setWorking('archive');
+        return actionArchiveTask(task.id)
+          .then(() => {
+            showToast('Task archived', 'success');
+            router.replace('/(tabs)/history');
+          })
+          .catch((archiveError) => {
+            showToast(
+              archiveError instanceof Error ? archiveError.message : 'The task could not be archived.',
+              'danger',
+            );
+          })
+          .finally(() => setWorking(null));
+      })
+      .catch(() => undefined);
   };
 
   const handleDelete = () => {
     if (!task || working) return;
     setMenuOpen(false);
-    Alert.alert(
-      'Delete this task?',
-      'The task and its checklist progress will be removed from this device and from synced data. Templates and other tasks are not affected.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: () => {
-            setWorking('delete');
-            actionDeleteTask(task.id)
-              .then(() => {
-                showToast('Task deleted', 'success');
-                if (router.canGoBack()) router.back();
-                else router.replace('/');
-              })
-              .catch((deleteError) => {
-                showToast(
-                  deleteError instanceof Error ? deleteError.message : 'The task could not be deleted.',
-                  'danger',
-                );
-              })
-              .finally(() => setWorking(null));
-          },
-        },
-      ],
-    );
+    showDialog({
+      title: 'Delete this task?',
+      message:
+        'The task and its checklist progress will be removed from this device and from synced data. Templates and other tasks are not affected.',
+      confirmLabel: 'Delete',
+      destructive: true,
+    })
+      .then((confirmed) => {
+        if (!confirmed) return;
+        setWorking('delete');
+        return actionDeleteTask(task.id)
+          .then(() => {
+            showToast('Task deleted', 'success');
+            if (router.canGoBack()) router.back();
+            else router.replace('/');
+          })
+          .catch((deleteError) => {
+            showToast(
+              deleteError instanceof Error ? deleteError.message : 'The task could not be deleted.',
+              'danger',
+            );
+          })
+          .finally(() => setWorking(null));
+      })
+      .catch(() => undefined);
   };
 
   const openRename = () => {
@@ -385,27 +395,25 @@ export default function TaskScreen() {
 
   const handleRemoveAdhoc = (step: InstanceStep) => {
     if (!task) return;
-    Alert.alert(
-      'Remove this step?',
-      'This ad-hoc step is removed from this task only. The template and your other tasks are not changed.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Remove',
-          style: 'destructive',
-          onPress: () => {
-            actionDeleteAdhocStep(step.id)
-              .then(() => showToast('Step removed from this task', 'success'))
-              .catch((removeError) => {
-                showToast(
-                  removeError instanceof Error ? removeError.message : 'The step could not be removed.',
-                  'danger',
-                );
-              });
-          },
-        },
-      ],
-    );
+    showDialog({
+      title: 'Remove this step?',
+      message:
+        'This ad-hoc step and all of its subtasks are removed from this task only. The template and your other tasks are not changed.',
+      confirmLabel: 'Remove',
+      destructive: true,
+    })
+      .then((confirmed) => {
+        if (!confirmed) return;
+        return actionDeleteAdhocStep(step.id)
+          .then(() => showToast('Step removed from this task', 'success'))
+          .catch((removeError) => {
+            showToast(
+              removeError instanceof Error ? removeError.message : 'The step could not be removed.',
+              'danger',
+            );
+          });
+      })
+      .catch(() => undefined);
   };
 
   if (loading) {
@@ -541,6 +549,45 @@ export default function TaskScreen() {
           paddingTop: spacing.lg,
           paddingBottom: insets.bottom + 44,
         }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Change task image"
+          accessibilityHint="Choose a new illustration or photo for this task"
+          onPress={() => setTaskImageOpen(true)}
+          style={({ pressed }) => [
+            styles.taskImageRow,
+            {
+              backgroundColor: colors.surface,
+              borderColor: colors.border,
+              borderRadius: radii.md,
+              opacity: pressed ? 0.78 : 1,
+            },
+          ]}>
+          <Artwork
+            assetKey={task.coverAsset ?? DEFAULT_TASK_IMAGE_ART_KEY}
+            customUri={
+              task.customImageId ? (data.imageUris[task.customImageId] ?? null) : null
+            }
+            size={64}
+            rounded={14}
+            background="muted"
+            genericIcon={ImageIcon}
+          />
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={[typography.caption, { color: colors.textSubtle }]}>
+              TASK IMAGE
+            </Text>
+            <Text
+              style={[typography.smallStrong, { color: colors.text, marginTop: 2 }]}
+              numberOfLines={2}>
+              {task.customImageId || task.coverAsset
+                ? 'Tap to change the image for this task'
+                : 'Default image — tap to change'}
+            </Text>
+          </View>
+          <Pencil size={18} color={colors.textMuted} />
+        </Pressable>
+
         {editableHero || historyHero ? (
           <View style={{ alignItems: 'center', marginBottom: spacing.xl }}>
             <View style={{ position: 'relative' }}>
@@ -618,7 +665,7 @@ export default function TaskScreen() {
             }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.md }}>
               <Artwork
-                assetKey={task.coverAsset}
+                assetKey={task.coverAsset ?? DEFAULT_TASK_IMAGE_ART_KEY}
                 customUri={
                   task.customImageId ? (data.imageUris[task.customImageId] ?? null) : null
                 }
@@ -688,11 +735,11 @@ export default function TaskScreen() {
           </InlineNotice>
         ) : null}
 
-        {effectiveSteps.map((step) => {
+        {tree.rows.map(({ step, depth, childCount }) => {
           const customUri = step.customImageId
             ? (data.imageUris[step.customImageId] ?? null)
             : null;
-          const hasDetails = Boolean(step.notes.trim() || step.customImageId);
+          const hasDetails = Boolean(step.notes.trim() || step.customImageId) || editable;
           const isExpanded = Boolean(expanded[step.id]);
           const isNext = editable && nextStepId === step.id;
           const isChecked = step.checked;
@@ -710,6 +757,11 @@ export default function TaskScreen() {
                 ]}>
                 {step.title}
               </Text>
+              {childCount > 0 ? (
+                <Text style={[typography.tiny, { color: colors.textSubtle, marginTop: 2 }]}>
+                  {childCount} {childCount === 1 ? 'subtask' : 'subtasks'}
+                </Text>
+              ) : null}
             </View>
           );
           return (
@@ -722,6 +774,7 @@ export default function TaskScreen() {
                   borderColor: isNext ? colors.accent : colors.border,
                   borderWidth: isNext ? 1.8 : StyleSheet.hairlineWidth,
                   borderRadius: radii.md,
+                  marginLeft: Math.min(depth, MAX_SUBTASK_LAYERS) * 18,
                   opacity: isChecked && !isNext ? 0.78 : 1,
                 },
               ]}>
@@ -832,7 +885,7 @@ export default function TaskScreen() {
                           setStepEditor({ mode: 'edit', stepId: step.id });
                         }}
                       />
-                      {step.sourceStepId === null ? (
+      {step.sourceStepId === null ? (
                         <Button
                           label="Remove Step"
                           icon={Trash2}
@@ -841,6 +894,23 @@ export default function TaskScreen() {
                           onPress={() => handleRemoveAdhoc(step)}
                         />
                       ) : null}
+                      {depth < MAX_SUBTASK_LAYERS ? (
+                        <Button
+                          label="Add Subtask"
+                          icon={Plus}
+                          variant="secondary"
+                          compact
+                          onPress={() => {
+                            setMenuOpen(false);
+                            setStepEditor({ mode: 'new', parentStepId: step.id });
+                          }}
+                          testID={`add-subtask-${step.id}`}
+                        />
+                      ) : (
+                        <Text style={[typography.tiny, { color: colors.textSubtle, alignSelf: 'center' }]}>
+                          Subtask limit reached ({MAX_SUBTASK_LAYERS} layers)
+                        </Text>
+                      )}
                     </View>
                   ) : null}
                 </View>
@@ -882,7 +952,7 @@ export default function TaskScreen() {
                 variant="secondary"
                 onPress={() => {
                   setMenuOpen(false);
-                  setStepEditor({ mode: 'new' });
+                  setStepEditor({ mode: 'new', parentStepId: null });
                 }}
                 disabled={working !== null}
               />
@@ -903,6 +973,16 @@ export default function TaskScreen() {
               disabled={working !== null && working !== 'repeat'}
             />
           )}
+          <Button
+            label="Change Task Image"
+            icon={ImageIcon}
+            variant="secondary"
+            onPress={() => {
+              setMenuOpen(false);
+              setTaskImageOpen(true);
+            }}
+            disabled={working !== null}
+          />
           <Button
             label="Delete Task"
             icon={Trash2}
@@ -967,23 +1047,43 @@ export default function TaskScreen() {
 
       <StepEditorSheet
         visible={stepEditor !== null}
-        title={stepEditor?.mode === 'new' ? 'Add step to this task' : 'Edit step in this task'}
+        title={
+          stepEditor?.mode === 'new'
+            ? stepEditor.parentStepId
+              ? 'Add subtask'
+              : 'Add step to this task'
+            : 'Edit step in this task'
+        }
         initialValue={
           editingStepValue ?? { title: '', notes: '', assetKey: null, customImageId: null }
         }
         imageUris={data.imageUris}
-        contextNote="This change applies only to this task. The template and your other tasks stay untouched."
-        submitLabel={stepEditor?.mode === 'new' ? 'Add Step' : 'Save Step'}
+        contextNote={
+          stepEditor?.mode === 'new' && stepEditor.parentStepId
+            ? 'This subtask is added to this task only. You can nest subtasks up to five layers beneath a root step.'
+            : 'This change applies only to this task. The template and your other tasks stay untouched.'
+        }
+        submitLabel={
+          stepEditor?.mode === 'new'
+            ? stepEditor.parentStepId
+              ? 'Add Subtask'
+              : 'Add Step'
+            : 'Save Step'
+        }
         onClose={() => setStepEditor(null)}
         onSubmit={async (value) => {
           if (!task || !stepEditor) return;
           if (stepEditor.mode === 'new') {
-            await actionAddAdhocStep(task.id, {
-              title: value.title,
-              notes: value.notes,
-              assetKey: value.assetKey,
-              customImageId: value.customImageId,
-            });
+            await actionAddAdhocStep(
+              task.id,
+              {
+                title: value.title,
+                notes: value.notes,
+                assetKey: value.assetKey,
+                customImageId: value.customImageId,
+              },
+              stepEditor.parentStepId ?? null,
+            );
           } else {
             await actionUpdateInstanceStep(stepEditor.stepId, {
               title: value.title,
@@ -994,6 +1094,62 @@ export default function TaskScreen() {
           }
         }}
       />
+
+      <BottomSheet
+        visible={taskImageOpen}
+        onClose={() => setTaskImageOpen(false)}
+        title="Task image"
+        footer={<Button label="Done" variant="secondary" onPress={() => setTaskImageOpen(false)} />}>
+        <ArtworkPickerContent
+          selectedAssetKey={task.coverAsset}
+          selectedCustomId={task.customImageId}
+          imageUris={data.imageUris}
+          genericLabel="Default image"
+          genericArtKey={DEFAULT_TASK_IMAGE_ART_KEY}
+          onSelectBuiltIn={(key) => {
+            setTaskImageOpen(false);
+            actionUpdateTaskCover(task.id, { coverAsset: key, customImageId: null })
+              .then(() => showToast('Task image updated', 'success'))
+              .catch((imageError) => {
+                showToast(
+                  imageError instanceof Error
+                    ? imageError.message
+                    : 'The task image could not be updated.',
+                  'danger',
+                );
+              });
+          }}
+          onSelectGeneric={() => {
+            setTaskImageOpen(false);
+            actionUpdateTaskCover(task.id, { coverAsset: null, customImageId: null })
+              .then(() => showToast('Task image reset to the default', 'success'))
+              .catch((imageError) => {
+                showToast(
+                  imageError instanceof Error
+                    ? imageError.message
+                    : 'The task image could not be updated.',
+                  'danger',
+                );
+              });
+          }}
+          onPhotoPicked={(attachment) => {
+            setTaskImageOpen(false);
+            actionUpdateTaskCover(task.id, {
+              coverAsset: null,
+              customImageId: attachment.id,
+            })
+              .then(() => showToast('Task image updated', 'success'))
+              .catch((imageError) => {
+                showToast(
+                  imageError instanceof Error
+                    ? imageError.message
+                    : 'The task image could not be updated.',
+                  'danger',
+                );
+              });
+          }}
+        />
+      </BottomSheet>
 
       <ImagePreviewModal
         visible={previewStep !== null}
@@ -1017,6 +1173,14 @@ export default function TaskScreen() {
 }
 
 const styles = StyleSheet.create({
+  taskImageRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 10,
+    marginBottom: 18,
+  },
   checkTap: {
     width: 48,
     height: 52,

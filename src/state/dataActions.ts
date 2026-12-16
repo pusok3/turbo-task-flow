@@ -1,9 +1,11 @@
 import {
   addAdhocStep,
   archiveTask,
+  clearHistory,
   createCategory,
   createTemplate,
   deleteAdhocStep,
+  deleteAllTaskProgress,
   deleteCategory,
   deleteTask,
   deleteTemplate,
@@ -17,6 +19,7 @@ import {
   startTaskFromTemplate,
   toggleInstanceStep,
   updateInstanceStep,
+  updateTaskCover,
   updateTemplate,
 } from '@/db/workflows';
 import type { Attachment, StepDraft, TemplateDraft } from '@/domain/models';
@@ -74,8 +77,9 @@ export async function actionUpdateInstanceStep(stepId: string, input: StepDraft)
 export async function actionAddAdhocStep(
   taskId: string,
   input: { title: string; notes: string; assetKey: string | null; customImageId: string | null },
+  parentStepId: string | null = null,
 ): Promise<string> {
-  const id = await addAdhocStep(taskId, input);
+  const id = await addAdhocStep(taskId, input, parentStepId);
   notifyDataChanged({ push: true });
   return id;
 }
@@ -83,6 +87,26 @@ export async function actionAddAdhocStep(
 export async function actionDeleteAdhocStep(stepId: string): Promise<void> {
   await deleteAdhocStep(stepId);
   notifyDataChanged({ push: true });
+}
+
+export async function actionUpdateTaskCover(
+  taskId: string,
+  input: { coverAsset: string | null; customImageId: string | null },
+): Promise<void> {
+  await updateTaskCover(taskId, input);
+  notifyDataChanged({ push: true });
+}
+
+export async function actionClearHistory(): Promise<{ tasks: number; steps: number }> {
+  const result = await clearHistory();
+  notifyDataChanged({ push: true });
+  return result;
+}
+
+export async function actionDeleteAllTaskProgress(): Promise<{ tasks: number; steps: number }> {
+  const result = await deleteAllTaskProgress();
+  notifyDataChanged({ push: true });
+  return result;
 }
 
 export async function actionRenameTask(

@@ -14,6 +14,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 // Must stay a top-level import so TaskManager defines the background task before
 // navigation or a headless launch runs.
 import { registerBackgroundDataSync } from '@/lib/backgroundSync';
+import { DialogProvider } from '@/components/DialogProvider';
 import { ToastProvider } from '@/components/ToastProvider';
 import { AppProvider } from '@/state/AppProvider';
 import { SyncProvider } from '@/state/SyncProvider';
@@ -34,7 +35,9 @@ export default function RootLayout() {
           <ToastProvider>
             <SyncProvider>
               <UpdatesProvider>
-                <ThemedNavigator />
+                <DialogProvider>
+                  <ThemedNavigator />
+                </DialogProvider>
               </UpdatesProvider>
             </SyncProvider>
           </ToastProvider>

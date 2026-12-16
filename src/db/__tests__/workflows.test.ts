@@ -17,9 +17,11 @@ import { NodeSqliteDriver } from '@/db/__tests__/nodeDriver';
 import {
   addAdhocStep,
   archiveTask,
+  clearHistory,
   createCategory,
   createTemplate,
   deleteAdhocStep,
+  deleteAllTaskProgress,
   deleteCategory,
   deleteTask,
   deleteTemplate,
@@ -34,6 +36,7 @@ import {
   startTaskFromTemplate,
   toggleInstanceStep,
   updateInstanceStep,
+  updateTaskCover,
   updateTemplate,
 } from '@/db/workflows';
 import { STARTER_CATEGORIES, STARTER_TEMPLATES } from '@/domain/starters';
@@ -494,6 +497,124 @@ describe('task instances and snapshots', () => {
         customImageId: null,
       }),
     ).rejects.toThrow(/only active tasks/i);
+  });
+
+  it('supports dynamic nested subtasks with a five-level cap and cascade removal', async () => {
+    const template = await seededTemplate('Edit YouTube Video');
+    const taskId = await startTaskFromTemplate(template.id, 'Nested checklist');
+    const root = (await getTaskWithSteps(taskId))!.steps[0];
+    const chain = [root.id];
+    for (let level = 1; level <= 5; level += 1) {
+      const childId = await addAdhocStep(
+        taskId,
+        {
+          title: `Subtask level ${level}`,
+          notes: '',
+          assetKey: null,
+          customImageId: null,
+        },
+        chain[chain.length - 1],
+      );
+      chain.push(childId);
+    }
+    const nested = (await getTaskWithSteps(taskId))!;
+    expect(nested.steps.find((step) => step.id === chain[1])?.parentInstanceStepId).toBe(root.id);
+    expect(nested.steps.find((step) => step.id === chain[5])?.parentInstanceStepId).toBe(chain[4]);
+
+    await expect(
+      addAdhocStep(
+        taskId,
+        { title: 'Too deep', notes: '', assetKey: null, customImageId: null },
+        chain[5],
+      ),
+    ).rejects.toThrow(/5 levels deep/i);
+
+    await deleteAdhocStep(chain[1]);
+    const after = (await getTaskWithSteps(taskId, true))!;
+    expect(after.steps.some((step) => step.id === root.id && step.deletedAt === null)).toBe(true);
+    for (const id of chain.slice(1)) {
+      expect(after.steps.find((step) => step.id === id)?.deletedAt).toBeTruthy();
+      expect(
+        (await listOutboxEntries()).some(
+          (entry) => entry.entityType === 'instance_step' && entry.entityId === id,
+        ),
+      ).toBe(true);
+    }
+    expect((await getTaskWithSteps(taskId))!.steps.some((step) => step.id === chain[1])).toBe(false);
+  });
+
+  it('edits a task image without changing its template or sibling task', async () => {
+    const template = await seededTemplate('Edit YouTube Video');
+    const taskA = await startTaskFromTemplate(template.id, 'Image task A');
+    const taskB = await startTaskFromTemplate(template.id, 'Image task B');
+    await updateTaskCover(taskA, { coverAsset: 'folder', customImageId: null });
+    expect((await getTaskWithSteps(taskA))?.coverAsset).toBe('folder');
+    expect((await getTaskWithSteps(taskB))?.coverAsset).toBe(template.coverAsset);
+    expect((await getTemplateWithSteps(template.id))?.coverAsset).toBe(template.coverAsset);
+    await updateTaskCover(taskA, { coverAsset: null, customImageId: null });
+    expect((await getTaskWithSteps(taskA))?.coverAsset).toBeNull();
+    expect((await getTaskWithSteps(taskA))?.customImageId).toBeNull();
+  });
+
+  it('clears only completed and archived history while keeping active tasks', async () => {
+    const template = await seededTemplate('Edit YouTube Video');
+    const activeId = await startTaskFromTemplate(template.id, 'Still active');
+    const pausedId = await startTaskFromTemplate(template.id, 'Paused task');
+    await setTaskPaused(pausedId, true);
+    const completedId = await startTaskFromTemplate(template.id, 'Completed task');
+    await checkAllSteps(completedId);
+    await markTaskComplete(completedId);
+    const archivedId = await startTaskFromTemplate(template.id, 'Archived task');
+    await archiveTask(archivedId);
+    const completedSteps = (await getTaskWithSteps(completedId))!.steps.length;
+    const archivedSteps = (await getTaskWithSteps(archivedId))!.steps.length;
+
+    const result = await clearHistory();
+    expect(result).toEqual({ tasks: 2, steps: completedSteps + archivedSteps });
+    expect(await getTaskWithSteps(completedId)).toBeNull();
+    expect(await getTaskWithSteps(archivedId)).toBeNull();
+    expect((await getTaskWithSteps(activeId))?.status).toBe('active');
+    expect((await getTaskWithSteps(pausedId))?.status).toBe('paused');
+    expect(await listTemplatesWithSteps()).toHaveLength(2);
+    expect(await listCategories()).toHaveLength(4);
+    expect(await listOutboxEntries()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ entityType: 'instance', entityId: completedId }),
+        expect.objectContaining({ entityType: 'instance', entityId: archivedId }),
+      ]),
+    );
+    expect(await clearHistory()).toEqual({ tasks: 0, steps: 0 });
+  });
+
+  it('deletes all task progress while keeping templates and categories', async () => {
+    const template = await seededTemplate('Edit YouTube Video');
+    const activeId = await startTaskFromTemplate(template.id, 'Active one');
+    const pausedId = await startTaskFromTemplate(template.id, 'Paused one');
+    await setTaskPaused(pausedId, true);
+    const completedId = await startTaskFromTemplate(template.id, 'Completed one');
+    await checkAllSteps(completedId);
+    await markTaskComplete(completedId);
+    const archivedId = await startTaskFromTemplate(template.id, 'Archived one');
+    await archiveTask(archivedId);
+    const totalSteps = (await listOutboxEntries()).filter(
+      (entry) => entry.entityType === 'instance_step',
+    ).length;
+
+    const result = await deleteAllTaskProgress();
+    expect(result.tasks).toBe(4);
+    expect(result.steps).toBe(totalSteps);
+    expect(await listActiveTasks()).toHaveLength(0);
+    expect(await listHistoryTasks()).toHaveLength(0);
+    expect(await getTaskWithSteps(activeId)).toBeNull();
+    expect(await listTemplatesWithSteps()).toHaveLength(2);
+    expect(await listCategories()).toHaveLength(4);
+    expect(await listOutboxEntries()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ entityType: 'instance', entityId: activeId }),
+        expect.objectContaining({ entityType: 'instance', entityId: archivedId }),
+      ]),
+    );
+    expect(await deleteAllTaskProgress()).toEqual({ tasks: 0, steps: 0 });
   });
 });
 

@@ -13,6 +13,7 @@ import type {
   TemplateDraft,
   TemplateSnapshot,
 } from '@/domain/models';
+import { MAX_SUBTASK_LAYERS } from '@/domain/checklistTree';
 import {
   STARTER_CATEGORIES,
   STARTER_SEED_TIMESTAMP,
@@ -634,10 +635,11 @@ async function insertTaskFromSource(
         : null;
     await db.runAsync(
       `INSERT INTO instance_steps (
-         id, instance_id, source_step_id, sort_order, title, notes, asset_key, custom_image_id,
+         id, instance_id, source_step_id, parent_instance_step_id, sort_order, title, notes,
+         asset_key, custom_image_id,
          checked, checked_at, created_at, updated_at, deleted_at, revision, base_revision,
          base_hash, remote_file_id, remote_fingerprint, dirty, synced_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, NULL, 1, 0, NULL, NULL, NULL, 1, NULL)`,
+       ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, 0, NULL, ?, ?, NULL, 1, 0, NULL, NULL, NULL, 1, NULL)`,
       stepId,
       id,
       sourceStepId,
@@ -781,6 +783,7 @@ export async function updateInstanceStep(
 export async function addAdhocStep(
   taskId: string,
   input: { title: string; notes: string; assetKey: string | null; customImageId: string | null },
+  parentStepId: string | null = null,
 ): Promise<string> {
   const db = await getDatabase();
   const now = nowIso();
@@ -798,18 +801,49 @@ export async function addAdhocStep(
     const notes = optionalText(input.notes, MAX_NOTES);
     const art = normalizeArt(input.assetKey, input.customImageId);
     await assertImageExists(db, art.customImageId);
+    let parentId: string | null = null;
+    if (parentStepId) {
+      parentId = parentStepId;
+      let cursor: string | null = parentStepId;
+      let depth = 0;
+      const seen = new Set<string>();
+      while (cursor) {
+        if (seen.has(cursor)) {
+          throw new DataValidationError('That subtask parent is invalid.');
+        }
+        seen.add(cursor);
+        const parentRow: InstanceStepRow | null = await db.getFirstAsync<InstanceStepRow>(
+          `SELECT * FROM instance_steps
+           WHERE id = ? AND instance_id = ? AND deleted_at IS NULL`,
+          cursor,
+          taskId,
+        );
+        if (!parentRow) {
+          throw new DataValidationError('The parent step is no longer available.');
+        }
+        depth += 1;
+        if (depth > MAX_SUBTASK_LAYERS) {
+          throw new DataValidationError(
+            `Subtasks can only be nested ${MAX_SUBTASK_LAYERS} levels deep.`,
+          );
+        }
+        cursor = parentRow.parent_instance_step_id;
+      }
+    }
     const orderRow = await db.getFirstAsync<{ next_order: number | null }>(
       'SELECT MAX(sort_order) + 1 AS next_order FROM instance_steps WHERE instance_id = ?',
       taskId,
     );
     await db.runAsync(
       `INSERT INTO instance_steps (
-         id, instance_id, source_step_id, sort_order, title, notes, asset_key, custom_image_id,
+         id, instance_id, source_step_id, parent_instance_step_id, sort_order, title, notes,
+         asset_key, custom_image_id,
          checked, checked_at, created_at, updated_at, deleted_at, revision, base_revision,
          base_hash, remote_file_id, remote_fingerprint, dirty, synced_at
-       ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, 0, NULL, ?, ?, NULL, 1, 0, NULL, NULL, NULL, 1, NULL)`,
+       ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, NULL, 1, 0, NULL, NULL, NULL, 1, NULL)`,
       stepId,
       taskId,
+      parentId,
       Number(orderRow?.next_order ?? 0),
       title,
       notes,
@@ -843,15 +877,35 @@ export async function deleteAdhocStep(stepId: string): Promise<void> {
     if (task.status !== 'active' && task.status !== 'paused') {
       throw new DataValidationError('Only active tasks can be edited.');
     }
-    await db.runAsync(
-      `UPDATE instance_steps
-       SET deleted_at = ?, updated_at = ?, revision = revision + 1, dirty = 1
-       WHERE id = ?`,
-      now,
-      now,
+    const subtree = await db.getAllAsync<InstanceStepRow>(
+      `WITH RECURSIVE subtree(id) AS (
+         SELECT id FROM instance_steps
+         WHERE id = ? AND instance_id = ? AND deleted_at IS NULL
+         UNION
+         SELECT child.id FROM instance_steps child
+         JOIN subtree parent ON child.parent_instance_step_id = parent.id
+         WHERE child.instance_id = ? AND child.deleted_at IS NULL
+       )
+       SELECT * FROM instance_steps WHERE id IN (SELECT id FROM subtree)`,
       stepId,
+      row.instance_id,
+      row.instance_id,
     );
-    await enqueueEntity(db, 'instance_step', stepId, now);
+    for (const descendant of subtree) {
+      await db.runAsync(
+        `UPDATE instance_steps
+         SET deleted_at = ?, updated_at = ?, revision = revision + 1, dirty = 1
+         WHERE id = ?`,
+        now,
+        now,
+        descendant.id,
+      );
+      await enqueueEntity(db, 'instance_step', descendant.id, now);
+      await db.runAsync(
+        "DELETE FROM sync_conflicts WHERE entity_type = 'instance_step' AND entity_id = ?",
+        descendant.id,
+      );
+    }
   });
 }
 
@@ -873,6 +927,40 @@ export async function renameTask(taskId: string, title: string, instanceNote: st
        WHERE id = ?`,
       nextTitle,
       nextNote,
+      now,
+      taskId,
+    );
+    await enqueueEntity(db, 'instance', taskId, now);
+  });
+}
+
+export async function updateTaskCover(
+  taskId: string,
+  input: { coverAsset: string | null; customImageId: string | null },
+): Promise<void> {
+  const db = await getDatabase();
+  const now = nowIso();
+  await db.withTransactionAsync(async () => {
+    const row = await db.getFirstAsync<TaskRow>(
+      'SELECT * FROM task_instances WHERE id = ? AND deleted_at IS NULL',
+      taskId,
+    );
+    if (!row) throw new DataValidationError('Task not found.');
+    const art = normalizeArt(input.coverAsset, input.customImageId);
+    await assertImageExists(db, art.customImageId);
+    if (
+      (row.cover_asset ?? null) === art.assetKey &&
+      (row.custom_image_id ?? null) === art.customImageId
+    ) {
+      return;
+    }
+    await db.runAsync(
+      `UPDATE task_instances
+       SET cover_asset = ?, custom_image_id = ?, updated_at = ?,
+           revision = revision + 1, dirty = 1
+       WHERE id = ?`,
+      art.assetKey,
+      art.customImageId,
       now,
       taskId,
     );
@@ -998,6 +1086,86 @@ export async function deleteTask(taskId: string): Promise<void> {
       await enqueueEntity(db, 'instance_step', step.id, now);
     }
   });
+}
+
+async function deleteTaskSet(
+  db: SqlDriver,
+  tasks: TaskRow[],
+  now: string,
+): Promise<{ tasks: number; steps: number }> {
+  if (tasks.length === 0) return { tasks: 0, steps: 0 };
+  const taskIds = new Set(tasks.map((task) => task.id));
+  const allSteps = await db.getAllAsync<InstanceStepRow>(
+    'SELECT * FROM instance_steps WHERE deleted_at IS NULL',
+  );
+  const steps = allSteps.filter((step) => taskIds.has(step.instance_id));
+
+  for (const task of tasks) {
+    await db.runAsync(
+      `UPDATE task_instances
+       SET deleted_at = ?, updated_at = ?, revision = revision + 1, dirty = 1
+       WHERE id = ?`,
+      now,
+      now,
+      task.id,
+    );
+    await enqueueEntity(db, 'instance', task.id, now);
+    await db.runAsync(
+      "DELETE FROM sync_conflicts WHERE entity_type = 'instance' AND entity_id = ?",
+      task.id,
+    );
+  }
+  for (const step of steps) {
+    await db.runAsync(
+      `UPDATE instance_steps
+       SET deleted_at = ?, updated_at = ?, revision = revision + 1, dirty = 1
+       WHERE id = ?`,
+      now,
+      now,
+      step.id,
+    );
+    await enqueueEntity(db, 'instance_step', step.id, now);
+    await db.runAsync(
+      "DELETE FROM sync_conflicts WHERE entity_type = 'instance_step' AND entity_id = ?",
+      step.id,
+    );
+  }
+  return { tasks: tasks.length, steps: steps.length };
+}
+
+/**
+ * Removes completed and archived task history. Templates, categories, active
+ * tasks and sync queue data for deletion propagation are preserved.
+ */
+export async function clearHistory(): Promise<{ tasks: number; steps: number }> {
+  const db = await getDatabase();
+  const now = nowIso();
+  let summary = { tasks: 0, steps: 0 };
+  await db.withTransactionAsync(async () => {
+    const tasks = await db.getAllAsync<TaskRow>(
+      `SELECT * FROM task_instances
+       WHERE deleted_at IS NULL AND status IN ('completed', 'archived')`,
+    );
+    summary = await deleteTaskSet(db, tasks, now);
+  });
+  return summary;
+}
+
+/**
+ * Removes every active, paused, completed and archived task. Templates and
+ * categories remain available for starting fresh checklists.
+ */
+export async function deleteAllTaskProgress(): Promise<{ tasks: number; steps: number }> {
+  const db = await getDatabase();
+  const now = nowIso();
+  let summary = { tasks: 0, steps: 0 };
+  await db.withTransactionAsync(async () => {
+    const tasks = await db.getAllAsync<TaskRow>(
+      'SELECT * FROM task_instances WHERE deleted_at IS NULL',
+    );
+    summary = await deleteTaskSet(db, tasks, now);
+  });
+  return summary;
 }
 
 export async function repeatTask(

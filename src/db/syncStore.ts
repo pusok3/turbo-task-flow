@@ -495,12 +495,14 @@ async function upsertInstanceStep(
 ): Promise<void> {
   await db.runAsync(
     `INSERT INTO instance_steps (
-       id, instance_id, source_step_id, sort_order, title, notes, asset_key, custom_image_id,
+       id, instance_id, source_step_id, parent_instance_step_id, sort_order, title, notes,
+       asset_key, custom_image_id,
        checked, checked_at, created_at, updated_at, deleted_at, revision, base_revision,
        base_hash, remote_file_id, remote_fingerprint, dirty, synced_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
      ON CONFLICT(id) DO UPDATE SET
        instance_id = excluded.instance_id, source_step_id = excluded.source_step_id,
+       parent_instance_step_id = excluded.parent_instance_step_id,
        sort_order = excluded.sort_order, title = excluded.title, notes = excluded.notes,
        asset_key = excluded.asset_key, custom_image_id = excluded.custom_image_id,
        checked = excluded.checked, checked_at = excluded.checked_at,
@@ -513,6 +515,7 @@ async function upsertInstanceStep(
     record.id,
     record.instanceId,
     record.sourceStepId,
+    record.parentInstanceStepId,
     record.sortOrder,
     record.title,
     record.notes,

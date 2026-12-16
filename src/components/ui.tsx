@@ -8,8 +8,12 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react-native';
+import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  Dimensions,
+  Easing,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -656,24 +660,82 @@ export function BottomSheet({
 }) {
   const { colors, typography, spacing, radii } = useTheme();
   const insets = useSafeAreaInsets();
+  const [rendered, setRendered] = useState(visible);
+  const [backdropOpacity] = useState(() => new Animated.Value(0));
+  const [translateY] = useState(() => new Animated.Value(Dimensions.get('window').height));
+
+  useEffect(() => {
+    if (visible) setRendered(true);
+  }, [visible]);
+
+  useEffect(() => {
+    if (!rendered) return;
+    if (visible) {
+      backdropOpacity.setValue(0);
+      translateY.setValue(Dimensions.get('window').height);
+      Animated.parallel([
+        Animated.timing(backdropOpacity, {
+          toValue: 1,
+          duration: 220,
+          easing: Easing.out(Easing.quad),
+          useNativeDriver: true,
+        }),
+        Animated.timing(translateY, {
+          toValue: 0,
+          duration: 300,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+      ]).start();
+    } else {
+      Animated.parallel([
+        Animated.timing(backdropOpacity, {
+          toValue: 0,
+          duration: 180,
+          easing: Easing.in(Easing.quad),
+          useNativeDriver: true,
+        }),
+        Animated.timing(translateY, {
+          toValue: Dimensions.get('window').height,
+          duration: 220,
+          easing: Easing.in(Easing.cubic),
+          useNativeDriver: true,
+        }),
+      ]).start(({ finished }) => {
+        if (finished) setRendered(false);
+      });
+    }
+    return () => {
+      backdropOpacity.stopAnimation();
+      translateY.stopAnimation();
+    };
+  }, [backdropOpacity, rendered, translateY, visible]);
+
   return (
     <Modal
-      visible={visible}
+      visible={rendered}
       transparent
-      animationType="slide"
+      animationType="none"
       statusBarTranslucent
       onRequestClose={onClose}>
       <KeyboardAvoidingView
         style={{ flex: 1 }}
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <View style={{ flex: 1, justifyContent: 'flex-end' }}>
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              StyleSheet.absoluteFill,
+              { backgroundColor: colors.overlay, opacity: backdropOpacity },
+            ]}
+          />
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Close sheet"
             onPress={onClose}
-            style={[StyleSheet.absoluteFill, { backgroundColor: colors.overlay }]}
+            style={StyleSheet.absoluteFill}
           />
-          <View
+          <Animated.View
             style={{
               maxHeight: '94%',
               backgroundColor: colors.surface,
@@ -682,6 +744,7 @@ export function BottomSheet({
               borderWidth: StyleSheet.hairlineWidth,
               borderColor: colors.borderStrong,
               borderBottomWidth: 0,
+              transform: [{ translateY }],
             }}>
             <View
               style={{
@@ -738,7 +801,7 @@ export function BottomSheet({
             ) : (
               <View style={{ height: Math.max(insets.bottom, 8) }} />
             )}
-          </View>
+          </Animated.View>
         </View>
       </KeyboardAvoidingView>
     </Modal>

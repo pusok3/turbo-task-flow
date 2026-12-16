@@ -13,8 +13,8 @@ describe('versioned schema migrations', () => {
   it('migrates a new database to the current version and creates all tables', async () => {
     const driver = new NodeSqliteDriver();
     try {
-      expect(MIGRATIONS.map((migration) => migration.version)).toEqual([1]);
-      expect(SCHEMA_VERSION).toBe(1);
+      expect(MIGRATIONS.map((migration) => migration.version)).toEqual([1, 2]);
+      expect(SCHEMA_VERSION).toBe(2);
       await migrateDatabase(driver);
       const version = await driver.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
       expect(version?.user_version).toBe(SCHEMA_VERSION);
@@ -40,6 +40,25 @@ describe('versioned schema migrations', () => {
     try {
       await migrateDatabase(driver);
       await migrateDatabase(driver);
+      const version = await driver.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
+      expect(version?.user_version).toBe(SCHEMA_VERSION);
+    } finally {
+      await driver.closeAsync();
+    }
+  });
+
+  it('upgrades a version-1 database with the subtask parent column', async () => {
+    const driver = new NodeSqliteDriver();
+    try {
+      await driver.withTransactionAsync(async () => {
+        await driver.execAsync(MIGRATIONS[0].sql);
+        await driver.execAsync('PRAGMA user_version = 1');
+      });
+      await migrateDatabase(driver);
+      const columns = await driver.getAllAsync<{ name: string }>(
+        'PRAGMA table_info(instance_steps)',
+      );
+      expect(columns.map((column) => column.name)).toContain('parent_instance_step_id');
       const version = await driver.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
       expect(version?.user_version).toBe(SCHEMA_VERSION);
     } finally {

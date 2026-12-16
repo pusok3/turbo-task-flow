@@ -13,7 +13,6 @@ import {
 } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Alert,
   Animated,
   KeyboardAvoidingView,
   PanResponder,
@@ -29,6 +28,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Artwork } from '@/components/Artwork';
 import { ArtworkPickerContent } from '@/components/ArtworkPickerContent';
+import { useDialog } from '@/components/DialogProvider';
 import { StepEditorSheet } from '@/components/StepEditorSheet';
 import { useToast } from '@/components/ToastProvider';
 import {
@@ -275,6 +275,7 @@ export default function TemplateEditorScreen() {
   const isEditing = Boolean(id);
   const { colors, spacing, typography, radii } = useTheme();
   const { showToast } = useToast();
+  const { showDialog } = useDialog();
   const insets = useSafeAreaInsets();
 
   const [loading, setLoading] = useState(true);
@@ -343,21 +344,19 @@ export default function TemplateEditorScreen() {
   const isDirty = !loading && serialized !== initialSerialized;
 
   const disablePrevention = usePreventRemove(isDirty && !allowLeave, ({ repeat }) => {
-    Alert.alert(
-      'Discard changes?',
-      'This template has unsaved edits. Leave without saving?',
-      [
-        { text: 'Keep editing', style: 'cancel' },
-        {
-          text: 'Discard',
-          style: 'destructive',
-          onPress: () => {
-            setAllowLeave(true);
-            repeat();
-          },
-        },
-      ],
-    );
+    showDialog({
+      title: 'Discard changes?',
+      message: 'This template has unsaved edits. Leave without saving?',
+      confirmLabel: 'Discard',
+      cancelLabel: 'Keep editing',
+      destructive: true,
+    })
+      .then((discard) => {
+        if (!discard) return;
+        setAllowLeave(true);
+        repeat();
+      })
+      .catch(() => undefined);
   });
 
   const reorderStep = useCallback((from: number, to: number) => {

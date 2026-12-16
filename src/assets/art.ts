@@ -56,6 +56,9 @@ export const PICKABLE_ART_KEYS: readonly BuiltInArtKey[] = BUILT_IN_ART_KEYS.fil
 
 export const COMPLETION_ART_KEY: BuiltInArtKey = 'completion-crt';
 
+/** Fallback image used for task cards when a task has no supplied/edited image. */
+export const DEFAULT_TASK_IMAGE_ART_KEY: BuiltInArtKey = 'folder';
+
 export const STICKER_SOURCES: Record<BuiltInArtKey, ImageSourcePropType> = {
   'video-editing': require('../../assets/art/stickers/video-editing.png'),
   'work-jacket': require('../../assets/art/stickers/work-jacket.png'),

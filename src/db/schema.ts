@@ -186,6 +186,14 @@ CREATE TABLE IF NOT EXISTS app_settings (
 );
 `,
   },
+  {
+    version: 2,
+    sql: `
+ALTER TABLE instance_steps ADD COLUMN parent_instance_step_id TEXT;
+CREATE INDEX IF NOT EXISTS idx_instance_steps_parent
+  ON instance_steps(instance_id, parent_instance_step_id, sort_order);
+`,
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;

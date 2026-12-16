@@ -212,6 +212,7 @@ describe('local-to-remote conversion and validation', () => {
         id: 'ist-00000001',
         instanceId: 'tsk-00000001',
         sourceStepId: 'stp-00000001',
+        parentInstanceStepId: null,
         sortOrder: 0,
         title: 'Rough cut',
         notes: 'Keep it tight',
@@ -259,5 +260,34 @@ describe('local-to-remote conversion and validation', () => {
   it('accepts deletion tombstones', () => {
     const record = { ...categoryRecord(), deletedAt: stamp };
     expect(parseRemoteRecord(record).deletedAt).toBe(stamp);
+  });
+
+  it('keeps optional subtask relations backward compatible', () => {
+    const legacy = {
+      ...base('ist-00000001'),
+      entityType: 'instance_step' as const,
+      id: 'ist-00000001',
+      instanceId: 'tsk-00000001',
+      sourceStepId: 'stp-00000001',
+      sortOrder: 0,
+      title: 'Legacy step',
+      notes: '',
+      assetKey: null,
+      customImageId: null,
+      checked: false,
+      checkedAt: null,
+    };
+    expect(parseRemoteRecord(legacy, 'instance_step')).toMatchObject({
+      parentInstanceStepId: null,
+    });
+    expect(
+      parseRemoteRecord(
+        { ...legacy, parentInstanceStepId: 'ist-00000002' },
+        'instance_step',
+      ),
+    ).toMatchObject({ parentInstanceStepId: 'ist-00000002' });
+    expect(() =>
+      parseRemoteRecord({ ...legacy, parentInstanceStepId: 'ist-00000001' }, 'instance_step'),
+    ).toThrow(RemoteDataError);
   });
 });

@@ -3,18 +3,22 @@ import { useRouter } from 'expo-router';
 import {
   Cloud,
   CloudDownload,
+  History,
   LogOut,
   Monitor,
   Moon,
   RotateCcw,
   Sun,
+  Trash2,
   TriangleAlert,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppUpdateSection } from '@/components/AppUpdateSection';
+import { DoubleConfirmSheet } from '@/components/DoubleConfirmSheet';
+import { useDialog } from '@/components/DialogProvider';
 import { SyncStatusBadge } from '@/components/SyncStatusBadge';
 import { useToast } from '@/components/ToastProvider';
 import {
@@ -36,6 +40,10 @@ import { useLiveData } from '@/hooks/useLiveData';
 import { formatDateTime, formatRelative } from '@/lib/format';
 import { useApp } from '@/state/AppProvider';
 import { useSync } from '@/state/SyncProvider';
+import {
+  actionClearHistory,
+  actionDeleteAllTaskProgress,
+} from '@/state/dataActions';
 import { useTheme } from '@/theme/ThemeProvider';
 import type { ThemeMode } from '@/theme/tokens';
 
@@ -102,6 +110,7 @@ export default function SettingsScreen() {
   const { colors, spacing, typography, radii } = useTheme();
   const insets = useSafeAreaInsets();
   const { showToast } = useToast();
+  const { showDialog } = useDialog();
   const {
     themeMode,
     setThemeMode,
@@ -137,6 +146,7 @@ export default function SettingsScreen() {
   } | null>(null);
   const [offerRestore, setOfferRestore] = useState(false);
   const [restoringBackup, setRestoringBackup] = useState(false);
+  const [dataAction, setDataAction] = useState<'history' | 'progress' | null>(null);
   const offerCheckRunning = useRef(false);
 
   const loadInfo = useCallback(async (): Promise<SettingsInfo> => {
@@ -199,32 +209,30 @@ export default function SettingsScreen() {
   };
 
   const handleDisconnect = () => {
-    Alert.alert(
-      'Disconnect Google Drive?',
-      'Local templates, tasks and queued changes stay on this device. Automatic upload and manual Drive checks stop until you reconnect.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Disconnect',
-          style: 'destructive',
-          onPress: () => {
-            setPlanSheetOpen(false);
-            setCheckResult(null);
-            clearPullPlan();
-            disconnectGoogle()
-              .then(() => showToast('Google Drive disconnected'))
-              .catch((disconnectError) => {
-                showToast(
-                  disconnectError instanceof Error
-                    ? disconnectError.message
-                    : 'Google Drive could not be disconnected.',
-                  'danger',
-                );
-              });
-          },
-        },
-      ],
-    );
+    showDialog({
+      title: 'Disconnect Google Drive?',
+      message:
+        'Local templates, tasks and queued changes stay on this device. Automatic upload and manual Drive checks stop until you reconnect.',
+      confirmLabel: 'Disconnect',
+      destructive: true,
+    })
+      .then((confirmed) => {
+        if (!confirmed) return;
+        setPlanSheetOpen(false);
+        setCheckResult(null);
+        clearPullPlan();
+        return disconnectGoogle()
+          .then(() => showToast('Google Drive disconnected'))
+          .catch((disconnectError) => {
+            showToast(
+              disconnectError instanceof Error
+                ? disconnectError.message
+                : 'Google Drive could not be disconnected.',
+              'danger',
+            );
+          });
+      })
+      .catch(() => undefined);
   };
 
   const handleCheck = async () => {
@@ -283,33 +291,54 @@ export default function SettingsScreen() {
 
   const handleRestoreBackup = () => {
     if (!info.latestBackup || restoringBackup) return;
-    Alert.alert(
-      'Restore pre-pull backup?',
-      'This restores the local workflow data saved before your last Drive pull. The restored records are queued for upload and any conflicting remote changes will be surfaced for review. Nothing in Drive is deleted.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Restore Backup',
-          style: 'destructive',
-          onPress: () => {
-            setRestoringBackup(true);
-            restoreLatestBackup()
-              .then(() => {
-                showToast('Local data restored from the pre-pull backup', 'success');
-                reloadInfo().catch(() => undefined);
-              })
-              .catch((restoreError) => {
-                showToast(
-                  restoreError instanceof Error
-                    ? restoreError.message
-                    : 'The backup could not be restored.',
-                  'danger',
-                );
-              })
-              .finally(() => setRestoringBackup(false));
-          },
-        },
-      ],
+    showDialog({
+      title: 'Restore pre-pull backup?',
+      message:
+        'This restores the local workflow data saved before your last Drive pull. The restored records are queued for upload and any conflicting remote changes will be surfaced for review. Nothing in Drive is deleted.',
+      confirmLabel: 'Restore Backup',
+      destructive: true,
+    })
+      .then((confirmed) => {
+        if (!confirmed) return;
+        setRestoringBackup(true);
+        return restoreLatestBackup()
+          .then(() => {
+            showToast('Local data restored from the pre-pull backup', 'success');
+            reloadInfo().catch(() => undefined);
+          })
+          .catch((restoreError) => {
+            showToast(
+              restoreError instanceof Error
+                ? restoreError.message
+                : 'The backup could not be restored.',
+              'danger',
+            );
+          })
+          .finally(() => setRestoringBackup(false));
+      })
+      .catch(() => undefined);
+  };
+
+  const handleDataAction = async () => {
+    if (!dataAction) return;
+    clearPullPlan();
+    setCheckResult(null);
+    if (dataAction === 'history') {
+      const result = await actionClearHistory();
+      showToast(
+        result.tasks === 0
+          ? 'No completed or archived tasks to clear'
+          : `${result.tasks} history task${result.tasks === 1 ? '' : 's'} removed`,
+        'success',
+      );
+      return;
+    }
+    const result = await actionDeleteAllTaskProgress();
+    showToast(
+      result.tasks === 0
+        ? 'There was no task progress to delete'
+        : `${result.tasks} task${result.tasks === 1 ? '' : 's'} and their progress removed`,
+      'success',
     );
   };
 
@@ -536,6 +565,43 @@ export default function SettingsScreen() {
         </View>
 
         <View>
+          <SectionLabel>TASK DATA</SectionLabel>
+          <Card style={{ padding: spacing.lg, gap: spacing.md }}>
+            <View>
+              <Text style={[typography.bodyStrong, { color: colors.text }]}>Clear history</Text>
+              <HelperText style={{ marginTop: 2 }}>
+                Removes completed and archived tasks. Active and paused tasks, templates,
+                categories, and images stay.
+              </HelperText>
+            </View>
+            <Button
+              label="Clear History"
+              icon={History}
+              variant="secondary"
+              onPress={() => setDataAction('history')}
+              testID="clear-history"
+            />
+            <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: colors.border }} />
+            <View>
+              <Text style={[typography.bodyStrong, { color: colors.text }]}>
+                Delete all progress
+              </Text>
+              <HelperText style={{ marginTop: 2 }}>
+                Removes every task and its checked progress: active, paused, completed and
+                archived. Templates, categories, and images stay. Deletions sync to Drive.
+              </HelperText>
+            </View>
+            <Button
+              label="Delete All Progress"
+              icon={Trash2}
+              variant="danger"
+              onPress={() => setDataAction('progress')}
+              testID="delete-all-progress"
+            />
+          </Card>
+        </View>
+
+        <View>
           <SectionLabel>APP UPDATE</SectionLabel>
           <AppUpdateSection />
         </View>
@@ -654,6 +720,19 @@ export default function SettingsScreen() {
           </View>
         ) : null}
       </BottomSheet>
+
+      <DoubleConfirmSheet
+        visible={dataAction !== null}
+        title={dataAction === 'history' ? 'Clear history?' : 'Delete all progress?'}
+        body={
+          dataAction === 'history'
+            ? 'This permanently clears completed and archived task history. Active and paused tasks, templates, categories, and images are kept. The deletions will sync to Drive.'
+            : 'This permanently deletes every task checklist, including active, paused, completed, and archived tasks. Templates, categories, and images are kept. The deletions will sync to Drive.'
+        }
+        confirmLabel={dataAction === 'history' ? 'Clear History' : 'Delete All Progress'}
+        onClose={() => setDataAction(null)}
+        onConfirm={handleDataAction}
+      />
     </Screen>
   );
 }

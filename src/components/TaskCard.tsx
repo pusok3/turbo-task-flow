@@ -1,6 +1,7 @@
 import { ArrowRight, PauseCircle } from 'lucide-react-native';
 import { StyleSheet, Text, View } from 'react-native';
 
+import { DEFAULT_TASK_IMAGE_ART_KEY } from '@/assets/art';
 import { Artwork } from '@/components/Artwork';
 import { Card, ProgressSegments, TagLabel } from '@/components/ui';
 import type { TaskWithSteps } from '@/domain/models';
@@ -46,7 +47,7 @@ export function TaskCard({
       <View style={[styles.row, { padding: spacing.md, gap: spacing.md }]}>
         <View>
           <Artwork
-            assetKey={task.coverAsset}
+            assetKey={task.coverAsset ?? DEFAULT_TASK_IMAGE_ART_KEY}
             customUri={coverUri}
             size={84}
             rounded={14}

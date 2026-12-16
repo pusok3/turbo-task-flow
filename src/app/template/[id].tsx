@@ -9,9 +9,10 @@ import {
   Trash2,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Artwork } from '@/components/Artwork';
+import { useDialog } from '@/components/DialogProvider';
 import { ImagePreviewModal } from '@/components/ImagePreviewModal';
 import { useToast } from '@/components/ToastProvider';
 import {
@@ -54,6 +55,7 @@ export default function TemplateDetailScreen() {
   const id = Array.isArray(params.id) ? params.id[0] : (params.id ?? '');
   const { colors, spacing, typography, radii } = useTheme();
   const { showToast } = useToast();
+  const { showDialog } = useDialog();
   const [menuVisible, setMenuVisible] = useState(false);
   const [startVisible, setStartVisible] = useState(false);
   const [projectTitle, setProjectTitle] = useState('');
@@ -112,30 +114,28 @@ export default function TemplateDetailScreen() {
   const handleDelete = () => {
     if (!template) return;
     setMenuVisible(false);
-    Alert.alert(
-      'Delete this template?',
-      'Existing tasks and history that came from this template stay intact. The template and its steps will be removed from your library.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: () => {
-            actionDeleteTemplate(template.id)
-              .then(() => {
-                showToast('Template deleted', 'success');
-                router.back();
-              })
-              .catch((deleteError) => {
-                showToast(
-                  deleteError instanceof Error ? deleteError.message : 'The template could not be deleted.',
-                  'danger',
-                );
-              });
-          },
-        },
-      ],
-    );
+    showDialog({
+      title: 'Delete this template?',
+      message:
+        'Existing tasks and history that came from this template stay intact. The template and its steps will be removed from your library.',
+      confirmLabel: 'Delete',
+      destructive: true,
+    })
+      .then((confirmed) => {
+        if (!confirmed) return;
+        return actionDeleteTemplate(template.id)
+          .then(() => {
+            showToast('Template deleted', 'success');
+            router.back();
+          })
+          .catch((deleteError) => {
+            showToast(
+              deleteError instanceof Error ? deleteError.message : 'The template could not be deleted.',
+              'danger',
+            );
+          });
+      })
+      .catch(() => undefined);
   };
 
   const handleStart = async () => {

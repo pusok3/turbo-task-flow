@@ -1,10 +1,11 @@
 import { useRouter } from 'expo-router';
 import { Pencil, Plus, Trash2 } from 'lucide-react-native';
 import { useCallback, useState } from 'react';
-import { Alert, ScrollView, Text, View } from 'react-native';
+import { ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useToast } from '@/components/ToastProvider';
+import { useDialog } from '@/components/DialogProvider';
 import {
   AppTextInput,
   BottomSheet,
@@ -42,6 +43,7 @@ export default function CategoriesScreen() {
   const { colors, spacing, typography, radii } = useTheme();
   const insets = useSafeAreaInsets();
   const { showToast } = useToast();
+  const { showDialog } = useDialog();
   const [editor, setEditor] = useState<EditorState>(null);
   const [label, setLabel] = useState('');
   const [saving, setSaving] = useState(false);
@@ -106,32 +108,34 @@ export default function CategoriesScreen() {
 
   const handleDelete = (category: CategoryWithUsage) => {
     if (category.usage > 0) {
-      Alert.alert(
-        'Category is in use',
-        `${category.usage} template${category.usage === 1 ? '' : 's'} use “${category.label}”. Move or delete those templates first, then delete the category.`,
-        [{ text: 'OK' }],
-      );
+      showDialog({
+        title: 'Category is in use',
+        message: `${category.usage} template${category.usage === 1 ? '' : 's'} use “${category.label}”. Move or delete those templates first, then delete the category.`,
+        confirmLabel: 'OK',
+        hideCancel: true,
+      }).catch(() => undefined);
       return;
     }
-    Alert.alert('Delete this category?', `“${category.label}” will be removed from the category list.`, [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: () => {
-          actionDeleteCategory(category.id)
-            .then(() => showToast('Category deleted', 'success'))
-            .catch((deleteError) => {
-              showToast(
-                deleteError instanceof Error
-                  ? deleteError.message
-                  : 'The category could not be deleted.',
-                'danger',
-              );
-            });
-        },
-      },
-    ]);
+    showDialog({
+      title: 'Delete this category?',
+      message: `“${category.label}” will be removed from the category list.`,
+      confirmLabel: 'Delete',
+      destructive: true,
+    })
+      .then((confirmed) => {
+        if (!confirmed) return;
+        return actionDeleteCategory(category.id)
+          .then(() => showToast('Category deleted', 'success'))
+          .catch((deleteError) => {
+            showToast(
+              deleteError instanceof Error
+                ? deleteError.message
+                : 'The category could not be deleted.',
+              'danger',
+            );
+          });
+      })
+      .catch(() => undefined);
   };
 
   return (

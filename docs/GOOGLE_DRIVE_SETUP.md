@@ -108,13 +108,13 @@ task-flows-manifest.json
 npm run check:folders
 ```
 
-This only lists both folders and prints counts/versions. Live result for the configured personal folders:
+This only lists both folders and prints counts/versions. Live result for the configured personal folders (record count includes tombstones):
 
 ```
-[check] Data folder: 26 record file(s), manifest present.
+[check] Data folder: 66 record file(s), manifest present.
 [check] Data manifest schema 1 generated ...
 [check] Release folder: latest.json present, APK present.
-[check] Published release: 1.0.0 (versionCode 1).
+[check] Published release: 1.1.0 (versionCode 2).
 ```
 
 An unauthenticated API-key listing of either private folder now returns no files, confirming public link access is gone. Do not commit `.env.release.local`, the keystore or `release-credentials/`; they are gitignored.
@@ -129,6 +129,6 @@ An unauthenticated API-key listing of either private folder now returns no files
 
 ## 9. Current state
 
-- Data folder: private; populated by the live private build with the 26 starter records and manifest.
+- Data folder: private; contains the 26 starter records, the manifest, existing synced workflow records, and tombstones from the revision test cleanup. Existing remote workflow records were not deleted by the cleanup.
 - Release folder: private; contains the credential-bearing private APK and `latest.json`.
-- Live verification: automatic push, manual pull check (“Up to date”) and update metadata check (“You're using the latest version”) succeeded on an Android 16 emulator. Live download/install and two-device conflict tests remain pending.
+- Live verification: automatic push, manual pull check, update metadata check, nested subtask sync, task image edits, custom-dialog guards, double-CONFIRM sheets and update-over-old-version data retention succeeded on an Android 16 emulator. Live in-app APK download/install and two-device conflict tests remain pending.

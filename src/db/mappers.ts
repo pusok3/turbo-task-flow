@@ -68,6 +68,7 @@ export type InstanceStepRow = SyncRow & {
   id: string;
   instance_id: string;
   source_step_id: string | null;
+  parent_instance_step_id: string | null;
   sort_order: number;
   title: string;
   notes: string;
@@ -217,6 +218,7 @@ export function rowToInstanceStep(row: InstanceStepRow): InstanceStep {
     id: row.id,
     instanceId: row.instance_id,
     sourceStepId: row.source_step_id,
+    parentInstanceStepId: row.parent_instance_step_id ?? null,
     sortOrder: Number(row.sort_order),
     title: row.title,
     notes: row.notes,

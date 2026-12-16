@@ -105,6 +105,7 @@ export type InstanceStepRemoteRecord = BaseRemote & {
   entityType: 'instance_step';
   instanceId: string;
   sourceStepId: string | null;
+  parentInstanceStepId: string | null;
   sortOrder: number;
   title: string;
   notes: string;
@@ -188,6 +189,15 @@ function idValue(record: Record<string, unknown>, key: string): string {
 
 function nullableId(record: Record<string, unknown>, key: string): string | null {
   if (record[key] === null) return null;
+  return idValue(record, key);
+}
+
+/**
+ * Adds a new nullable relation without invalidating older records that predate
+ * it. A missing property is treated the same as an explicit null.
+ */
+function optionalNullableId(record: Record<string, unknown>, key: string): string | null {
+  if (record[key] === undefined || record[key] === null) return null;
   return idValue(record, key);
 }
 
@@ -353,12 +363,17 @@ export function parseRemoteRecord(raw: unknown, expected?: EntityType): RemoteRe
         completedAt: nullableTimestamp(record, 'completedAt'),
       };
     }
-    case 'instance_step':
+    case 'instance_step': {
+      const parentInstanceStepId = optionalNullableId(record, 'parentInstanceStepId');
+      if (parentInstanceStepId === base.id) {
+        throw new RemoteDataError('An instance step cannot be its own parent.');
+      }
       return {
         ...base,
         entityType: 'instance_step',
         instanceId: idValue(record, 'instanceId'),
         sourceStepId: nullableId(record, 'sourceStepId'),
+        parentInstanceStepId,
         sortOrder: integer(record, 'sortOrder'),
         title: text(record, 'title', { max: MAX_TITLE }),
         notes: text(record, 'notes', { allowEmpty: true }),
@@ -367,6 +382,7 @@ export function parseRemoteRecord(raw: unknown, expected?: EntityType): RemoteRe
         checked: bool(record, 'checked'),
         checkedAt: nullableTimestamp(record, 'checkedAt'),
       };
+    }
     case 'attachment': {
       const contentHash = text(record, 'contentHash', { max: 64 });
       if (!HASH_PATTERN.test(contentHash)) {
@@ -542,6 +558,7 @@ export function instanceStepToRemote(step: InstanceStep): InstanceStepRemoteReco
     entityType: 'instance_step',
     instanceId: step.instanceId,
     sourceStepId: step.sourceStepId,
+    parentInstanceStepId: step.parentInstanceStepId,
     sortOrder: step.sortOrder,
     title: step.title,
     notes: step.notes,

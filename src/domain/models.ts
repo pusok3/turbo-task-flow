@@ -119,6 +119,8 @@ export type InstanceStep = SyncFields &
     id: string;
     instanceId: string;
     sourceStepId: string | null;
+    /** Parent checklist item when this is a nested subtask; null for a root step. */
+    parentInstanceStepId: string | null;
     sortOrder: number;
     title: string;
     notes: string;

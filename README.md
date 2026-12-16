@@ -3,7 +3,7 @@
 Turbo Task Flow is a personal, offline-first library of repeatable processes. Define a workflow once as a template, then launch as many independent checklists as you need. It is built for Android with React Native, Expo SDK 58, Expo Router and a transactional SQLite database.
 
 - **Package ID:** `com.pusok3.turbotaskflow`
-- **Version:** 1.0.0 (Android versionCode 1)
+- **Version:** 1.1.0 (Android versionCode 2)
 - **Release signing SHA-256:** `55:9F:DF:CD:FC:C9:ED:DA:E5:43:34:A6:32:F2:A4:18:3A:0E:A8:DB:4E:7E:F7:B0:A9:01:05:7D:6E:9D:C0:19`
 - **Release signing SHA-1:** `C6:C1:3D:C7:4B:C7:FD:89:B5:4E:61:C5:F4:9E:DB:D6:2D:7C:D4:F4`
 - **Source repository:** <https://github.com/pusok3/turbo-task-flow>
@@ -14,10 +14,11 @@ Turbo Task Flow is a personal, offline-first library of repeatable processes. De
 Implemented and locally verified:
 
 - Full offline app: templates, steps, categories, task instances, checklists, history, theme, image attachments, persistence across process death.
-- 67 automated tests across 8 suites covering SQLite workflows, migrations, persistence, remote-record validation, pull plans, outbox push, conflicts, manual pull, attachments, backups and update-manifest rules.
+- 75 automated tests across 9 suites covering SQLite workflows, migrations, nested checklist trees, persistence, remote-record validation, pull plans, outbox push, conflicts, manual pull, attachments, backups and update-manifest rules.
 - TypeScript, ESLint and Expo Doctor (20/20) pass.
-- Android debug APK and signed release APK compile. Final private release APK: `dist/app-release.apk` (48.75 MB, SHA-256 `d406f2b61d5e7d9759c176548c1f9f8cb60d2cd9e5f9bfa15ea00eda8f15dec7`).
-- **Live Private Drive verification on Android 16 emulator:** embedded connection acquired a short-lived token without any sign-in prompt; the 26 starter records and manifest were automatically pushed to the private data folder; **Check for Data Updates** returned “Up to date”; **Check for Updates** read the new private `latest.json` and returned “You’re using the latest version.”
+- Android debug APK and signed release APK compile. Final private release APK: `dist/app-release.apk` (48.77 MB, SHA-256 `fd80130f83ce7d1917f5213be65b99b212260f0d272fff052b96b2cf7b0b2192`).
+- **Live Private Drive verification on Android 16 emulator:** embedded connection acquired a short-lived token without any sign-in prompt; the 26 starter records and manifest were automatically pushed to the private data folder; **Check for Data Updates** returned “Up to date”; **Check for Updates** read the private `latest.json` and returned “You’re using the latest version.”
+- **Live revision checks:** created a dynamically nested subtask, changed a task image to the default folder fallback, confirmed the parent relation and task change reached Drive, ran both double-CONFIRM cleanup sheets (clearing my test task while the two existing remote workflow tasks stayed intact), verified the custom dialog on the unsaved-template guard, and installed 1.1.0 over the 1.0.0 signed build with templates and app data retained. The in-app update check on 1.1.0 reports it is current.
 - Both new Drive folders are private (the public “anyone with link” access they initially had was removed). The final `app-release.apk` and `latest.json` were published privately to the release folder.
 
 Not yet live-verified:
@@ -36,11 +37,13 @@ Not yet live-verified:
 - **Template detail** shows illustration, category, description, ordered step preview (tap to preview image/instructions), **Use This Template**, and an overflow menu with edit, duplicate and delete. Starter templates are visibly labelled as editable examples.
 - **Template editor** supports cover, title, category, description, ordered steps, optional images, notes, drag handle reordering and an accessible alternate reorder menu. Step editing has built-in illustrations, a generic icon, and compressed photo import. Unsaved edits are guarded.
 - **Start a task** opens a small sheet for a custom project title with a sensible default. Starting the task clones the template, step order, notes and images into a fresh unchecked instance and saves immediately.
-- **Active checklist** has a sticky segmented progress strip, an in-place highlighted **NEXT** card, checkboxes, expandable instructions/photo, out-of-sequence checking with a gentle reminder, image previews, rename/note editing, pause/resume, ad-hoc instance-only steps, archive, and delete with confirmation. Progress is optimistic and persisted atomically.
+- **Active checklist** has a sticky segmented progress strip, an in-place highlighted **NEXT** card, checkboxes, expandable instructions/photo, out-of-sequence checking with a gentle reminder, image previews, rename/note editing, pause/resume, archive, and delete with confirmation. Progress is optimistic and persisted atomically.
+- **Dynamic subtasks:** any task step can have nested checklist items added at runtime. The data model is recursive; the UI supports five subtask layers beneath a root step and blocks adding deeper layers. Subtasks can be checked independently, count in progress, show image/notes, and are removed with their parent. A fixed template remains unchanged.
+- **Editable task image:** every task has its own image chooser (built-in artwork, compressed photo, or default). If no image is supplied it falls back to the built-in default folder illustration. Changing a task's image never changes its template or sibling tasks.
 - At 100%, an illustrated CRT **All Done!** state offers **Mark as Complete** and **Do This Task Again**. Repeating an all-checked active task finalizes the old one first; history is never reset.
 - **History** lists completed and archived instances with cover, title, template, date and progress. Snapshots remain reviewable after a template is deleted, and any task can be repeated from the current template or the saved snapshot.
 - **Tasks own their steps.** Instance check state, instance titles/notes, instance step edits and ad-hoc steps never mutate templates. Editing or deleting a template never changes existing instances.
-- **Settings** covers System/Light/Dark theme, Google Drive sync status and manual pull, conflict review, pre-pull backup restore, and App Update. It has no fields for secrets or folder IDs.
+- **Settings** covers System/Light/Dark theme, Google Drive sync status and manual pull, conflict review, pre-pull backup restore, App Update, and task-data cleanup. **Clear History** removes completed/archived tasks; **Delete All Progress** removes every active, paused, completed and archived task while keeping templates, categories and images. Both require typing `CONFIRM` twice in separate steps. It has no fields for secrets or folder IDs.
 
 ### Offline-first data
 
@@ -114,7 +117,7 @@ src/state/                       providers for app/sync/updates and UI actions
 src/theme/                       light/dark tokens and ThemeProvider
 scripts/                         release publisher, folder diagnostic, icon generator
 plugins/withReleaseSigning.js    release signing Gradle plugin
-docs/                            setup, updates, releasing and testing guides
+docs/                            setup, updates, releasing, testing and UI-pattern guides
 ```
 
 ## Development
@@ -133,7 +136,7 @@ Configuration is build-time only. Copy [.env.release.example](.env.release.examp
 ## Testing
 
 ```bash
-npm test                        # 67 Jest tests, 8 suites
+npm test                        # 75 Jest tests, 9 suites
 npm run typecheck
 npm run lint
 npx expo-doctor                 # 20/20
@@ -145,4 +148,6 @@ The full matrix, including mocked Drive tests, emulator checks and everything st
 
 The approved light/dark mockup and supplied stickers/tiles were used as visual references. Both themes share the same layout and native components. The palette, condensed system-font headings, tape strips, segmented progress, CRT completion illustration and yellow/charcoal 48dp+ controls follow the supplied direction. Built-in artwork is bundled offline; no network fonts, stock photos or generated artwork are used at runtime. Launcher/splash icon resources use a simple CRT/check motif and were generated locally; the supplied artwork was not regenerated.
 
-Screenshots from the signed release build are in [docs/screenshots](docs/screenshots): tasks light, templates light, checklist dark and empty state.
+**Popup/modal motion rule:** all popups use a fade-in/out backdrop while the main panel slides up/down. This is implemented for `BottomSheet`, the global `DialogProvider` (replacing native `Alert` dialogs), `DoubleConfirmSheet`, and `ImagePreviewModal`. The rule is recorded for future popup UIs in [docs/UI_PATTERNS.md](docs/UI_PATTERNS.md) and in the global agent notes.
+
+Screenshots from the signed release builds are in [docs/screenshots](docs/screenshots): tasks light, templates light, checklist dark, empty state, nested subtasks, the default task image, a double-CONFIRM sheet, and the private synced connection.

@@ -22,6 +22,8 @@ export function ArtworkPickerContent({
   onSelectGeneric,
   onPhotoPicked,
   compact,
+  genericLabel = 'Generic icon',
+  genericArtKey = null,
 }: {
   selectedAssetKey: string | null;
   selectedCustomId: string | null;
@@ -30,6 +32,10 @@ export function ArtworkPickerContent({
   onSelectGeneric: () => void;
   onPhotoPicked: (attachment: Attachment) => void;
   compact?: boolean;
+  /** Label for the no-image fallback; task images call this the default image. */
+  genericLabel?: string;
+  /** Optional built-in illustration shown for the no-image fallback. */
+  genericArtKey?: string | null;
 }) {
   const { colors, radii, spacing, typography } = useTheme();
   const { showToast } = useToast();
@@ -113,7 +119,7 @@ export function ArtworkPickerContent({
 
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Use a generic icon"
+          accessibilityLabel={`Use ${genericLabel.toLowerCase()}`}
           accessibilityState={{ selected: !selectedAssetKey && !selectedCustomId }}
           onPress={onSelectGeneric}
           style={({ pressed }) => [
@@ -138,13 +144,22 @@ export function ArtworkPickerContent({
               justifyContent: 'center',
               backgroundColor: colors.surfaceStrong,
             }}>
-            <CircleDashed size={30} color={colors.textMuted} strokeWidth={1.7} />
+            {genericArtKey ? (
+              <Artwork
+                assetKey={genericArtKey}
+                size={66}
+                rounded={12}
+                background="none"
+              />
+            ) : (
+              <CircleDashed size={30} color={colors.textMuted} strokeWidth={1.7} />
+            )}
           </View>
           <Text style={[typography.smallStrong, { color: colors.text, textAlign: 'center' }]}>
-            Generic icon
+            {genericLabel}
           </Text>
           <Text style={[typography.tiny, { color: colors.textMuted, textAlign: 'center' }]}>
-            No artwork needed
+            {genericLabel === 'Generic icon' ? 'No artwork needed' : 'No image supplied'}
           </Text>
         </Pressable>
       </View>
@@ -188,7 +203,7 @@ export function ArtworkPickerContent({
           ? 'Custom photo selected. It syncs as an attachment before records that reference it.'
           : selectedAssetKey
             ? 'Built-in illustration selected. Only its key is stored in Drive.'
-            : 'Generic icon selected.'}
+            : `${genericLabel} selected.`}
       </HelperText>
     </View>
   );
