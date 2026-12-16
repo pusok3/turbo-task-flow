@@ -11,7 +11,7 @@ import {
   MoreVertical,
   Plus,
 } from 'lucide-react-native';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   KeyboardAvoidingView,
@@ -46,6 +46,7 @@ import {
   TapeAccent,
 } from '@/components/ui';
 import { getAttachmentUriMap, listCategories, getTemplateWithSteps } from '@/db/queries';
+import { MAX_SUBTASK_LAYERS, buildNestedTree } from '@/domain/checklistTree';
 import type { Attachment, Category, StepDraft, TemplateDraft } from '@/domain/models';
 import { STARTER_TEMPLATES } from '@/domain/starters';
 import { newId } from '@/lib/id';
@@ -57,8 +58,9 @@ import {
 import { useTheme } from '@/theme/ThemeProvider';
 
 type EditorStep = {
-  key: string;
-  id?: string;
+  id: string;
+  parentStepId: string | null;
+  sortOrder: number;
   title: string;
   notes: string;
   assetKey: string | null;
@@ -86,15 +88,18 @@ const EMPTY_DRAFT: EditorDraft = {
 };
 
 function serializeDraft(draft: EditorDraft): string {
+  const orderedSteps = buildNestedTree(draft.steps, (step) => step.parentStepId).rows.map(
+    (row) => row.step,
+  );
   return JSON.stringify({
     title: draft.title,
     categoryId: draft.categoryId,
     coverAsset: draft.coverAsset,
     customImageId: draft.customImageId,
     description: draft.description,
-    steps: draft.steps.map((step) => ({
-      key: step.key,
-      id: step.id ?? null,
+    steps: orderedSteps.map((step) => ({
+      id: step.id,
+      parentStepId: step.parentStepId,
       title: step.title,
       notes: step.notes,
       assetKey: step.assetKey,
@@ -111,6 +116,8 @@ function toEditorDraft(template: {
   description: string;
   steps: {
     id: string;
+    parentStepId: string | null;
+    sortOrder: number;
     title: string;
     notes: string;
     assetKey: string | null;
@@ -124,8 +131,9 @@ function toEditorDraft(template: {
     customImageId: template.customImageId,
     description: template.description,
     steps: template.steps.map((step) => ({
-      key: step.id,
       id: step.id,
+      parentStepId: step.parentStepId,
+      sortOrder: step.sortOrder,
       title: step.title,
       notes: step.notes,
       assetKey: step.assetKey,
@@ -136,68 +144,123 @@ function toEditorDraft(template: {
 
 const ROW_HEIGHT = 72;
 const ROW_GAP = 8;
+const SUBTASK_INDENT = 18;
+
+type EditorTreeIndex = {
+  childrenByParent: Map<string | null, EditorStep[]>;
+  parentById: Map<string, string | null>;
+  rowCounts: Map<string, number>;
+  depthById: Map<string, number>;
+};
+
+function compareEditorSteps(left: EditorStep, right: EditorStep): number {
+  return left.sortOrder - right.sortOrder || left.id.localeCompare(right.id);
+}
+
+function buildEditorTreeIndex(steps: EditorStep[]): EditorTreeIndex {
+  const tree = buildNestedTree(steps, (step) => step.parentStepId);
+  const depthById = new Map(tree.rows.map((row) => [row.step.id, row.depth]));
+  const childrenByParent = new Map<string | null, EditorStep[]>();
+  const parentById = new Map<string, string | null>();
+  for (const step of steps) {
+    const requestedParent = step.parentStepId;
+    const parentDepth = requestedParent ? depthById.get(requestedParent) : undefined;
+    const ownDepth = depthById.get(step.id) ?? 0;
+    const parentId =
+      requestedParent && parentDepth !== undefined && parentDepth < ownDepth
+        ? requestedParent
+        : null;
+    parentById.set(step.id, parentId);
+    const list = childrenByParent.get(parentId) ?? [];
+    list.push(step);
+    childrenByParent.set(parentId, list);
+  }
+  for (const list of childrenByParent.values()) list.sort(compareEditorSteps);
+
+  const rowCounts = new Map<string, number>();
+  const countRows = (step: EditorStep, guard: Set<string>): number => {
+    const cached = rowCounts.get(step.id);
+    if (cached !== undefined) return cached;
+    if (guard.has(step.id)) return 1;
+    guard.add(step.id);
+    let count = 1;
+    for (const child of childrenByParent.get(step.id) ?? []) {
+      count += countRows(child, guard);
+    }
+    guard.delete(step.id);
+    rowCounts.set(step.id, count);
+    return count;
+  };
+  for (const step of steps) countRows(step, new Set());
+  return { childrenByParent, parentById, rowCounts, depthById };
+}
+
+function collectSubtreeIds(index: EditorTreeIndex, rootId: string): Set<string> {
+  const ids = new Set<string>([rootId]);
+  const queue = [rootId];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    for (const child of index.childrenByParent.get(current) ?? []) {
+      if (!ids.has(child.id)) {
+        ids.add(child.id);
+        queue.push(child.id);
+      }
+    }
+  }
+  return ids;
+}
+
+type EditorTreeContext = {
+  childrenByParent: Map<string | null, EditorStep[]>;
+  rowCounts: Map<string, number>;
+  imageUris: Record<string, string>;
+  rowHeight: number;
+  rowPitch: number;
+  onEdit: (stepId: string) => void;
+  onMenu: (stepId: string) => void;
+  onReorderSiblings: (
+    parentId: string | null,
+    draggedId: string,
+    targetIndex: number,
+  ) => void;
+};
 
 function EditorStepRow({
   step,
-  index,
-  total,
+  depth,
+  childCount,
+  rowHeight,
   customUri,
+  dragging,
+  dragHandlers,
   onEdit,
   onMenu,
-  onReorder,
+  onMoveUp,
+  onMoveDown,
+  canMoveUp,
+  canMoveDown,
 }: {
   step: EditorStep;
-  index: number;
-  total: number;
+  depth: number;
+  childCount: number;
+  rowHeight: number;
   customUri: string | null;
+  dragging: boolean;
+  dragHandlers: Record<string, unknown>;
   onEdit: () => void;
   onMenu: () => void;
-  onReorder: (from: number, to: number) => void;
+  onMoveUp: () => void;
+  onMoveDown: () => void;
+  canMoveUp: boolean;
+  canMoveDown: boolean;
 }) {
   const { colors, typography } = useTheme();
-  const { fontScale } = useWindowDimensions();
-  const rowHeight = Math.round(ROW_HEIGHT * Math.min(1.5, Math.max(1, fontScale)));
-  const rowPitch = rowHeight + ROW_GAP;
-  const [translateY] = useState(() => new Animated.Value(0));
-  const [dragging, setDragging] = useState(false);
-
-  const panResponder = useMemo(
-    () =>
-      PanResponder.create({
-        onStartShouldSetPanResponder: () => true,
-        onMoveShouldSetPanResponder: () => true,
-        onPanResponderGrant: () => {
-          setDragging(true);
-          translateY.setValue(0);
-        },
-        onPanResponderMove: (_event, gesture) => {
-          translateY.setValue(gesture.dy);
-        },
-        onPanResponderRelease: (_event, gesture) => {
-          setDragging(false);
-          translateY.setValue(0);
-          const delta = Math.round(gesture.dy / rowPitch);
-          if (delta === 0) return;
-          const target = Math.max(0, Math.min(total - 1, index + delta));
-          if (target !== index) onReorder(index, target);
-        },
-        onPanResponderTerminate: () => {
-          setDragging(false);
-          translateY.setValue(0);
-        },
-        onPanResponderTerminationRequest: () => false,
-      }),
-    [index, onReorder, rowPitch, total, translateY],
-  );
 
   return (
-    <Animated.View
+    <View
       style={{
         height: rowHeight,
         marginBottom: ROW_GAP,
-        transform: [{ translateY }],
-        zIndex: dragging ? 10 : 1,
-        elevation: dragging ? 8 : 0,
       }}>
       <View
         style={[
@@ -212,17 +275,17 @@ function EditorStepRow({
         <View
           accessible
           accessibilityRole="adjustable"
-          accessibilityLabel={`Reorder ${step.title}. Drag, or move with accessibility actions.`}
+          accessibilityLabel={`Reorder ${depth > 0 ? 'subtask' : 'step'} ${step.title}. Drag, or move with accessibility actions.`}
           accessibilityActions={[
-            { name: 'decrement', label: 'Move step up' },
-            { name: 'increment', label: 'Move step down' },
+            { name: 'decrement', label: 'Move up among siblings' },
+            { name: 'increment', label: 'Move down among siblings' },
           ]}
           onAccessibilityAction={(event) => {
             const action = event.nativeEvent.actionName;
-            if (action === 'decrement' && index > 0) onReorder(index, index - 1);
-            if (action === 'increment' && index < total - 1) onReorder(index, index + 1);
+            if (action === 'decrement' && canMoveUp) onMoveUp();
+            if (action === 'increment' && canMoveDown) onMoveDown();
           }}
-          {...panResponder.panHandlers}
+          {...dragHandlers}
           style={styles.handle}>
           <GripVertical size={21} color={colors.textSubtle} strokeWidth={1.9} />
         </View>
@@ -247,10 +310,28 @@ function EditorStepRow({
               numberOfLines={2}>
               {step.title}
             </Text>
-            {step.notes ? (
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 }}>
-                <FileText size={12} color={colors.textSubtle} />
-                <Text style={[typography.tiny, { color: colors.textSubtle }]}>Instructions</Text>
+            {step.notes || childCount > 0 ? (
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 6,
+                  marginTop: 2,
+                  flexWrap: 'wrap',
+                }}>
+                {step.notes ? (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                    <FileText size={12} color={colors.textSubtle} />
+                    <Text style={[typography.tiny, { color: colors.textSubtle }]}>
+                      Instructions
+                    </Text>
+                  </View>
+                ) : null}
+                {childCount > 0 ? (
+                  <Text style={[typography.tiny, { color: colors.textSubtle }]}>
+                    {childCount} {childCount === 1 ? 'subtask' : 'subtasks'}
+                  </Text>
+                ) : null}
               </View>
             ) : null}
           </View>
@@ -264,7 +345,266 @@ function EditorStepRow({
           <MoreVertical size={19} color={colors.textMuted} />
         </Pressable>
       </View>
-    </Animated.View>
+    </View>
+  );
+}
+
+type DragSession = {
+  stepId: string;
+  startIndex: number;
+  targetIndex: number;
+  centers: number[];
+  heights: number[];
+};
+
+function dragTargetFor(session: DragSession, dy: number): number {
+  const draggedCenter = session.centers[session.startIndex] + dy;
+  let target = 0;
+  for (let index = 0; index < session.centers.length; index += 1) {
+    if (index !== session.startIndex && session.centers[index] < draggedCenter) {
+      target += 1;
+    }
+  }
+  return Math.max(0, Math.min(session.heights.length - 1, target));
+}
+
+function EditorStepBlock({
+  step,
+  depth,
+  groupParentId,
+  index,
+  siblingCount,
+  shiftY,
+  isDragging,
+  customUri,
+  childrenByParent,
+  rowCounts,
+  imageUris,
+  rowHeight,
+  rowPitch,
+  onEdit,
+  onMenu,
+  onReorderSiblings,
+  onDragStart,
+  onDragMove,
+  onDragEnd,
+  onDragCancel,
+}: EditorTreeContext & {
+  step: EditorStep;
+  depth: number;
+  groupParentId: string | null;
+  index: number;
+  siblingCount: number;
+  shiftY: number;
+  isDragging: boolean;
+  customUri: string | null;
+  onDragStart: (stepId: string) => void;
+  onDragMove: (stepId: string, dy: number) => void;
+  onDragEnd: (stepId: string, dy: number) => void;
+  onDragCancel: (stepId: string) => void;
+}) {
+  const [dragValue] = useState(() => new Animated.Value(0));
+  const children = childrenByParent.get(step.id) ?? [];
+  const panResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => true,
+        onMoveShouldSetPanResponder: () => true,
+        onPanResponderGrant: () => {
+          dragValue.setValue(0);
+          onDragStart(step.id);
+        },
+        onPanResponderMove: (_event, gesture) => {
+          dragValue.setValue(gesture.dy);
+          onDragMove(step.id, gesture.dy);
+        },
+        onPanResponderRelease: (_event, gesture) => {
+          onDragEnd(step.id, gesture.dy);
+          dragValue.setValue(0);
+        },
+        onPanResponderTerminate: () => {
+          dragValue.setValue(0);
+          onDragCancel(step.id);
+        },
+        onPanResponderTerminationRequest: () => false,
+      }),
+    [dragValue, onDragCancel, onDragEnd, onDragMove, onDragStart, step.id],
+  );
+
+  return (
+    <View
+      style={{
+        transform: [{ translateY: shiftY }],
+        zIndex: isDragging ? 20 : 0,
+        elevation: isDragging ? 8 : 0,
+      }}>
+      <Animated.View style={{ transform: [{ translateY: dragValue }] }}>
+        <EditorStepRow
+          step={step}
+          depth={depth}
+          childCount={children.length}
+          rowHeight={rowHeight}
+          customUri={customUri}
+          dragging={isDragging}
+          dragHandlers={panResponder.panHandlers as Record<string, unknown>}
+          onEdit={() => onEdit(step.id)}
+          onMenu={() => onMenu(step.id)}
+          onMoveUp={() => onReorderSiblings(groupParentId, step.id, index - 1)}
+          onMoveDown={() => onReorderSiblings(groupParentId, step.id, index + 1)}
+          canMoveUp={index > 0}
+          canMoveDown={index < siblingCount - 1}
+        />
+        {children.length > 0 ? (
+          <View style={{ marginLeft: SUBTASK_INDENT }}>
+            <EditorStepGroup
+              parentId={step.id}
+              depth={depth + 1}
+              childrenByParent={childrenByParent}
+              rowCounts={rowCounts}
+              imageUris={imageUris}
+              rowHeight={rowHeight}
+              rowPitch={rowPitch}
+              onEdit={onEdit}
+              onMenu={onMenu}
+              onReorderSiblings={onReorderSiblings}
+            />
+          </View>
+        ) : null}
+      </Animated.View>
+    </View>
+  );
+}
+
+function EditorStepGroup({
+  parentId,
+  depth,
+  childrenByParent,
+  rowCounts,
+  imageUris,
+  rowHeight,
+  rowPitch,
+  onEdit,
+  onMenu,
+  onReorderSiblings,
+}: EditorTreeContext & { parentId: string | null; depth: number }) {
+  const siblings = useMemo(
+    () => childrenByParent.get(parentId) ?? [],
+    [childrenByParent, parentId],
+  );
+  const [dragging, setDragging] = useState<{ stepId: string; targetIndex: number } | null>(
+    null,
+  );
+  const dragSession = useRef<DragSession | null>(null);
+
+  const onDragStart = useCallback(
+    (stepId: string) => {
+      const heights = siblings.map(
+        (step) => (rowCounts.get(step.id) ?? 1) * rowPitch,
+      );
+      const centers: number[] = [];
+      let top = 0;
+      for (const height of heights) {
+        centers.push(top + height / 2);
+        top += height;
+      }
+      const startIndex = siblings.findIndex((step) => step.id === stepId);
+      if (startIndex < 0) return;
+      dragSession.current = {
+        stepId,
+        startIndex,
+        targetIndex: startIndex,
+        centers,
+        heights,
+      };
+      setDragging({ stepId, targetIndex: startIndex });
+    },
+    [rowCounts, rowPitch, siblings],
+  );
+
+  const onDragMove = useCallback((stepId: string, dy: number) => {
+    const session = dragSession.current;
+    if (!session || session.stepId !== stepId) return;
+    const target = dragTargetFor(session, dy);
+    if (target === session.targetIndex) return;
+    session.targetIndex = target;
+    setDragging({ stepId, targetIndex: target });
+  }, []);
+
+  const onDragEnd = useCallback(
+    (stepId: string, dy: number) => {
+      const session = dragSession.current;
+      if (!session || session.stepId !== stepId) {
+        setDragging(null);
+        return;
+      }
+      const target = dragTargetFor(session, dy);
+      dragSession.current = null;
+      setDragging(null);
+      onReorderSiblings(parentId, stepId, target);
+    },
+    [onReorderSiblings, parentId],
+  );
+
+  const onDragCancel = useCallback((stepId: string) => {
+    if (dragSession.current?.stepId === stepId) dragSession.current = null;
+    setDragging(null);
+  }, []);
+
+  if (siblings.length === 0) return null;
+  const draggedIndex = dragging
+    ? siblings.findIndex((step) => step.id === dragging.stepId)
+    : -1;
+  const draggedHeight =
+    dragging && draggedIndex >= 0
+      ? (rowCounts.get(dragging.stepId) ?? 1) * rowPitch
+      : 0;
+
+  return (
+    <>
+      {siblings.map((step, index) => {
+        let shiftY = 0;
+        if (dragging && draggedIndex >= 0 && step.id !== dragging.stepId) {
+          if (
+            dragging.targetIndex > draggedIndex &&
+            index > draggedIndex &&
+            index <= dragging.targetIndex
+          ) {
+            shiftY = -draggedHeight;
+          } else if (
+            dragging.targetIndex < draggedIndex &&
+            index >= dragging.targetIndex &&
+            index < draggedIndex
+          ) {
+            shiftY = draggedHeight;
+          }
+        }
+        return (
+          <EditorStepBlock
+            key={step.id}
+            step={step}
+            depth={depth}
+            groupParentId={parentId}
+            index={index}
+            siblingCount={siblings.length}
+            shiftY={shiftY}
+            isDragging={dragging?.stepId === step.id}
+            customUri={step.customImageId ? (imageUris[step.customImageId] ?? null) : null}
+            childrenByParent={childrenByParent}
+            rowCounts={rowCounts}
+            imageUris={imageUris}
+            rowHeight={rowHeight}
+            rowPitch={rowPitch}
+            onEdit={onEdit}
+            onMenu={onMenu}
+            onReorderSiblings={onReorderSiblings}
+            onDragStart={onDragStart}
+            onDragMove={onDragMove}
+            onDragEnd={onDragEnd}
+            onDragCancel={onDragCancel}
+          />
+        );
+      })}
+    </>
   );
 }
 
@@ -277,6 +617,9 @@ export default function TemplateEditorScreen() {
   const { showToast } = useToast();
   const { showDialog } = useDialog();
   const insets = useSafeAreaInsets();
+  const { fontScale } = useWindowDimensions();
+  const rowHeight = Math.round(ROW_HEIGHT * Math.min(1.5, Math.max(1, fontScale)));
+  const rowPitch = rowHeight + ROW_GAP;
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -288,8 +631,10 @@ export default function TemplateEditorScreen() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [allowLeave, setAllowLeave] = useState(false);
   const [coverPickerVisible, setCoverPickerVisible] = useState(false);
-  const [editingStepKey, setEditingStepKey] = useState<string | null>(null);
-  const [menuStepKey, setMenuStepKey] = useState<string | null>(null);
+  const [editTarget, setEditTarget] = useState<
+    { mode: 'new'; parentStepId: string | null } | { mode: 'edit'; stepId: string } | null
+  >(null);
+  const [menuStepId, setMenuStepId] = useState<string | null>(null);
   const [categorySheetVisible, setCategorySheetVisible] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState('');
   const [categorySaving, setCategorySaving] = useState(false);
@@ -340,6 +685,7 @@ export default function TemplateEditorScreen() {
     };
   }, [id]);
 
+  const editorTree = useMemo(() => buildEditorTreeIndex(draft.steps), [draft.steps]);
   const serialized = serializeDraft(draft);
   const isDirty = !loading && serialized !== initialSerialized;
 
@@ -359,19 +705,43 @@ export default function TemplateEditorScreen() {
       .catch(() => undefined);
   });
 
-  const reorderStep = useCallback((from: number, to: number) => {
-    setDraft((current) => {
-      if (from === to) return current;
-      const next = [...current.steps];
-      const [moved] = next.splice(from, 1);
-      next.splice(Math.max(0, Math.min(next.length, to)), 0, moved);
-      return { ...current, steps: next };
-    });
-  }, []);
+  const reorderSiblings = useCallback(
+    (parentId: string | null, draggedId: string, targetIndex: number) => {
+      setDraft((current) => {
+        const index = buildEditorTreeIndex(current.steps);
+        const siblings = index.childrenByParent.get(parentId) ?? [];
+        const currentIndex = siblings.findIndex((step) => step.id === draggedId);
+        if (currentIndex < 0) return current;
+        const target = Math.max(0, Math.min(siblings.length - 1, targetIndex));
+        if (target === currentIndex) return current;
+        const moved = siblings[currentIndex];
+        const reordered = siblings.filter((step) => step.id !== draggedId);
+        reordered.splice(target, 0, moved);
+        const nextOrder = new Map(reordered.map((step, position) => [step.id, position]));
+        return {
+          ...current,
+          steps: current.steps.map((step) =>
+            nextOrder.has(step.id)
+              ? { ...step, sortOrder: nextOrder.get(step.id)! }
+              : step,
+          ),
+        };
+      });
+    },
+    [],
+  );
 
-  const openNewStep = () => {
-    setMenuStepKey(null);
-    setEditingStepKey('new');
+  const openNewStep = (parentStepId: string | null) => {
+    setMenuStepId(null);
+    setEditTarget({ mode: 'new', parentStepId });
+  };
+
+  const removeStepFromDraft = (stepId: string) => {
+    setDraft((current) => {
+      const index = buildEditorTreeIndex(current.steps);
+      const removed = collectSubtreeIds(index, stepId);
+      return { ...current, steps: current.steps.filter((step) => !removed.has(step.id)) };
+    });
   };
 
   const refreshImageUris = () => {
@@ -381,11 +751,20 @@ export default function TemplateEditorScreen() {
   };
 
   const editingStep =
-    editingStepKey && editingStepKey !== 'new'
-      ? (draft.steps.find((step) => step.key === editingStepKey) ?? null)
+    editTarget?.mode === 'edit'
+      ? (draft.steps.find((step) => step.id === editTarget.stepId) ?? null)
       : null;
-  const menuStepIndex = draft.steps.findIndex((step) => step.key === menuStepKey);
-  const menuStep = menuStepIndex >= 0 ? draft.steps[menuStepIndex] : null;
+  const menuStep = menuStepId
+    ? (draft.steps.find((step) => step.id === menuStepId) ?? null)
+    : null;
+  const menuStepParentId = menuStep
+    ? (editorTree.parentById.get(menuStep.id) ?? null)
+    : null;
+  const menuSiblings = menuStep
+    ? (editorTree.childrenByParent.get(menuStepParentId) ?? [])
+    : [];
+  const menuStepIndex = menuStep ? menuSiblings.findIndex((step) => step.id === menuStep.id) : -1;
+  const menuStepDepth = menuStep ? (editorTree.depthById.get(menuStep.id) ?? 0) : 0;
   const isStarter = Boolean(id && STARTER_TEMPLATES.some((starter) => starter.id === id));
   const coverUri = draft.customImageId ? (imageUris[draft.customImageId] ?? null) : null;
   const canSave =
@@ -414,14 +793,18 @@ export default function TemplateEditorScreen() {
       setSaveError('Add at least one step.');
       return;
     }
+    const orderedSteps = buildNestedTree(draft.steps, (step) => step.parentStepId).rows.map(
+      (row) => row.step,
+    );
     const payload: TemplateDraft = {
       title,
       categoryId: draft.categoryId,
       coverAsset: draft.customImageId ? null : draft.coverAsset,
       customImageId: draft.customImageId,
       description: draft.description.trim(),
-      steps: draft.steps.map<StepDraft>((step) => ({
+      steps: orderedSteps.map<StepDraft>((step) => ({
         id: step.id,
+        parentStepId: step.parentStepId,
         title: step.title.trim(),
         notes: step.notes.trim(),
         assetKey: step.customImageId ? null : step.assetKey,
@@ -633,30 +1016,28 @@ export default function TemplateEditorScreen() {
                   <HelperText>Add at least one step. Steps are copied into each task you start.</HelperText>
                 </View>
               ) : (
-                draft.steps.map((step, index) => (
-                  <EditorStepRow
-                    key={step.key}
-                    step={step}
-                    index={index}
-                    total={draft.steps.length}
-                    customUri={
-                      step.customImageId ? (imageUris[step.customImageId] ?? null) : null
-                    }
-                    onEdit={() => {
-                      setMenuStepKey(null);
-                      setEditingStepKey(step.key);
-                    }}
-                    onMenu={() => setMenuStepKey(step.key)}
-                    onReorder={reorderStep}
-                  />
-                ))
+                <EditorStepGroup
+                  parentId={null}
+                  depth={0}
+                  childrenByParent={editorTree.childrenByParent}
+                  rowCounts={editorTree.rowCounts}
+                  imageUris={imageUris}
+                  rowHeight={rowHeight}
+                  rowPitch={rowPitch}
+                  onEdit={(stepId) => {
+                    setMenuStepId(null);
+                    setEditTarget({ mode: 'edit', stepId });
+                  }}
+                  onMenu={(stepId) => setMenuStepId(stepId)}
+                  onReorderSiblings={reorderSiblings}
+                />
               )}
 
               <Button
                 label="Add Step"
                 icon={Plus}
                 variant="secondary"
-                onPress={openNewStep}
+                onPress={() => openNewStep(null)}
                 style={{ marginTop: spacing.xs }}
                 testID="add-step"
               />
@@ -736,9 +1117,19 @@ export default function TemplateEditorScreen() {
       </BottomSheet>
 
       <StepEditorSheet
-        visible={editingStepKey !== null}
-        title={editingStepKey === 'new' ? 'Add step' : 'Edit step'}
-        contextNote="Steps are copied into new tasks. Later template edits do not change tasks already in motion."
+        visible={editTarget !== null}
+        title={
+          editTarget?.mode === 'new'
+            ? editTarget.parentStepId
+              ? 'Add subtask'
+              : 'Add step'
+            : 'Edit step'
+        }
+        contextNote={
+          editTarget?.mode === 'new' && editTarget.parentStepId
+            ? 'Subtasks are copied into new tasks too. You can nest subtasks up to five layers beneath a root step.'
+            : 'Steps are copied into new tasks. Later template edits do not change tasks already in motion.'
+        }
         initialValue={
           editingStep
             ? {
@@ -750,31 +1141,48 @@ export default function TemplateEditorScreen() {
             : { title: '', notes: '', assetKey: null, customImageId: null }
         }
         imageUris={imageUris}
-        submitLabel={editingStepKey === 'new' ? 'Add Step' : 'Save Step'}
+        submitLabel={
+          editTarget?.mode === 'new'
+            ? editTarget.parentStepId
+              ? 'Add Subtask'
+              : 'Add Step'
+            : 'Save Step'
+        }
         onClose={() => {
-          setEditingStepKey(null);
+          setEditTarget(null);
           refreshImageUris();
         }}
         onSubmit={async (value) => {
-          if (editingStepKey === 'new') {
-            setDraft((current) => ({
-              ...current,
-              steps: [
-                ...current.steps,
-                {
-                  key: newId(),
-                  title: value.title,
-                  notes: value.notes,
-                  assetKey: value.assetKey,
-                  customImageId: value.customImageId,
-                },
-              ],
-            }));
-          } else if (editingStepKey) {
+          if (!editTarget) return;
+          if (editTarget.mode === 'new') {
+            const parentStepId = editTarget.parentStepId;
+            setDraft((current) => {
+              const index = buildEditorTreeIndex(current.steps);
+              const siblings = index.childrenByParent.get(parentStepId) ?? [];
+              const sortOrder =
+                siblings.reduce((max, step) => Math.max(max, step.sortOrder), -1) + 1;
+              return {
+                ...current,
+                steps: [
+                  ...current.steps,
+                  {
+                    id: newId(),
+                    parentStepId,
+                    sortOrder,
+                    title: value.title,
+                    notes: value.notes,
+                    assetKey: value.assetKey,
+                    customImageId: value.customImageId,
+                  },
+                ],
+              };
+            });
+          } else {
+            const targetId = editTarget.stepId;
             setDraft((current) => ({
               ...current,
               steps: current.steps.map((step) =>
-                step.key === editingStepKey
+                step.id === targetId
                   ? {
                       ...step,
                       title: value.title,
@@ -791,16 +1199,29 @@ export default function TemplateEditorScreen() {
 
       <BottomSheet
         visible={menuStep !== null}
-        onClose={() => setMenuStepKey(null)}
+        onClose={() => setMenuStepId(null)}
         title={menuStep ? menuStep.title : 'Step'}>
         {menuStep ? (
           <View style={{ gap: spacing.sm, paddingBottom: spacing.sm }}>
+            {menuStepDepth >= MAX_SUBTASK_LAYERS ? (
+              <HelperText>Maximum subtask depth reached ({MAX_SUBTASK_LAYERS} layers).</HelperText>
+            ) : null}
             <Button
               label="Edit Step"
               variant="secondary"
               onPress={() => {
-                setEditingStepKey(menuStep.key);
-                setMenuStepKey(null);
+                setEditTarget({ mode: 'edit', stepId: menuStep.id });
+                setMenuStepId(null);
+              }}
+            />
+            <Button
+              label="Add Subtask"
+              icon={Plus}
+              variant="secondary"
+              disabled={menuStepDepth >= MAX_SUBTASK_LAYERS}
+              onPress={() => {
+                setEditTarget({ mode: 'new', parentStepId: menuStep.id });
+                setMenuStepId(null);
               }}
             />
             <Button
@@ -808,29 +1229,31 @@ export default function TemplateEditorScreen() {
               variant="secondary"
               disabled={menuStepIndex <= 0}
               onPress={() => {
-                reorderStep(menuStepIndex, menuStepIndex - 1);
-                setMenuStepKey(null);
+                reorderSiblings(menuStepParentId, menuStep.id, menuStepIndex - 1);
+                setMenuStepId(null);
               }}
             />
             <Button
               label="Move Step Down"
               variant="secondary"
-              disabled={menuStepIndex < 0 || menuStepIndex >= draft.steps.length - 1}
+              disabled={menuStepIndex < 0 || menuStepIndex >= menuSiblings.length - 1}
               onPress={() => {
-                reorderStep(menuStepIndex, menuStepIndex + 1);
-                setMenuStepKey(null);
+                reorderSiblings(menuStepParentId, menuStep.id, menuStepIndex + 1);
+                setMenuStepId(null);
               }}
             />
             <Button
               label="Remove Step"
               variant="danger"
               onPress={() => {
-                setDraft((current) => ({
-                  ...current,
-                  steps: current.steps.filter((step) => step.key !== menuStep.key),
-                }));
-                setMenuStepKey(null);
-                showToast('Step removed — save to apply');
+                const removed = collectSubtreeIds(editorTree, menuStep.id);
+                removeStepFromDraft(menuStep.id);
+                setMenuStepId(null);
+                showToast(
+                  removed.size > 1
+                    ? 'Step and its subtasks removed — save to apply'
+                    : 'Step removed — save to apply',
+                );
               }}
             />
           </View>

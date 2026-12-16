@@ -1,4 +1,4 @@
-import type { InstanceStep } from '@/domain/models';
+import type { InstanceStep, TemplateStep } from '@/domain/models';
 
 /**
  * Maximum number of nested subtask layers below a root checklist item.
@@ -8,16 +8,16 @@ import type { InstanceStep } from '@/domain/models';
  */
 export const MAX_SUBTASK_LAYERS = 5;
 
-export type ChecklistRow = {
-  step: InstanceStep;
+export type NestedTreeRow<T> = {
+  step: T;
   depth: number;
   childCount: number;
   hasChildren: boolean;
 };
 
-export type ChecklistTree = {
+export type NestedTree<T> = {
   /** Pre-order rows for rendering (parent followed by its subtasks). */
-  rows: ChecklistRow[];
+  rows: NestedTreeRow<T>[];
   /**
    * Post-order IDs for completion guidance: subtasks first, then their parent.
    * For a flat checklist this is the same as the display order.
@@ -25,58 +25,78 @@ export type ChecklistTree = {
   completionOrder: string[];
 };
 
-function byChecklistOrder(left: InstanceStep, right: InstanceStep): number {
+export type ChecklistRow = NestedTreeRow<InstanceStep>;
+export type ChecklistTree = NestedTree<InstanceStep>;
+export type TemplateStepRow = NestedTreeRow<TemplateStep>;
+export type TemplateStepTree = NestedTree<TemplateStep>;
+
+type TreeItem = {
+  id: string;
+  sortOrder: number;
+};
+
+function byChecklistOrder<T extends TreeItem>(left: T, right: T): number {
   return left.sortOrder - right.sortOrder || left.id.localeCompare(right.id);
 }
 
 /**
- * Builds a resilient tree view from instance steps. Missing parents and cycles
- * in a damaged/remote record are treated as roots so no step can disappear
- * from the UI.
+ * Builds a resilient tree view from items with parent IDs. Missing parents and
+ * cycles in a damaged/remote record are treated as roots so no step can
+ * disappear from the UI.
  */
-export function buildChecklistTree(steps: readonly InstanceStep[]): ChecklistTree {
-  const ordered = [...steps].sort(byChecklistOrder);
-  const byId = new Map(ordered.map((step) => [step.id, step]));
-  const children = new Map<string | null, InstanceStep[]>();
-  const roots: InstanceStep[] = [];
+export function buildNestedTree<T extends TreeItem>(
+  items: readonly T[],
+  getParentId: (item: T) => string | null,
+): NestedTree<T> {
+  const ordered = [...items].sort(byChecklistOrder);
+  const byId = new Map(ordered.map((item) => [item.id, item]));
+  const children = new Map<string | null, T[]>();
+  const roots: T[] = [];
 
-  for (const step of ordered) {
+  for (const item of ordered) {
+    const requestedParent = getParentId(item);
     const parentId =
-      step.parentInstanceStepId &&
-      step.parentInstanceStepId !== step.id &&
-      byId.has(step.parentInstanceStepId)
-        ? step.parentInstanceStepId
+      requestedParent && requestedParent !== item.id && byId.has(requestedParent)
+        ? requestedParent
         : null;
     if (parentId === null) {
-      roots.push(step);
+      roots.push(item);
     } else {
       const list = children.get(parentId) ?? [];
-      list.push(step);
+      list.push(item);
       children.set(parentId, list);
     }
   }
 
-  const rows: ChecklistRow[] = [];
+  const rows: NestedTreeRow<T>[] = [];
   const completionOrder: string[] = [];
   const visited = new Set<string>();
 
-  const visit = (step: InstanceStep, depth: number): void => {
-    if (visited.has(step.id)) return;
-    visited.add(step.id);
-    const directChildren = children.get(step.id) ?? [];
+  const visit = (item: T, depth: number): void => {
+    if (visited.has(item.id)) return;
+    visited.add(item.id);
+    const directChildren = children.get(item.id) ?? [];
     rows.push({
-      step,
+      step: item,
       depth,
       childCount: directChildren.length,
       hasChildren: directChildren.length > 0,
     });
     for (const child of directChildren) visit(child, depth + 1);
-    completionOrder.push(step.id);
+    completionOrder.push(item.id);
   };
 
   for (const root of roots.sort(byChecklistOrder)) visit(root, 0);
   // A remote/older dataset could contain a parent cycle. Show those steps too.
-  for (const step of ordered) visit(step, 0);
+  for (const item of ordered) visit(item, 0);
 
   return { rows, completionOrder };
+}
+
+export function buildChecklistTree(steps: readonly InstanceStep[]): ChecklistTree {
+  return buildNestedTree(steps, (step) => step.parentInstanceStepId);
+}
+
+export function buildTemplateStepTree(steps: readonly TemplateStep[]): TemplateStepTree {
+  return buildNestedTree(steps, (step) => step.parentStepId);
 }

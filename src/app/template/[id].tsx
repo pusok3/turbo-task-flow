@@ -31,6 +31,7 @@ import {
   TapeAccent,
 } from '@/components/ui';
 import { getAttachmentUriMap, getCategory, getTemplateWithSteps } from '@/db/queries';
+import { buildTemplateStepTree } from '@/domain/checklistTree';
 import type { TemplateWithSteps } from '@/domain/models';
 import { STARTER_TEMPLATES } from '@/domain/starters';
 import { useLiveData } from '@/hooks/useLiveData';
@@ -83,6 +84,10 @@ export default function TemplateDetailScreen() {
   const isStarter = useMemo(
     () => STARTER_TEMPLATES.some((starter) => starter.id === id),
     [id],
+  );
+  const stepTree = useMemo(
+    () => (template ? buildTemplateStepTree(template.steps) : null),
+    [template],
   );
 
   useEffect(() => {
@@ -279,7 +284,7 @@ export default function TemplateDetailScreen() {
 
             <View style={{ marginTop: spacing.xl }}>
               <SectionLabel>STEPS ({template.steps.length})</SectionLabel>
-              {template.steps.map((step, index) => {
+              {(stepTree?.rows ?? []).map(({ step, depth, childCount }, index) => {
                 const stepUri = step.customImageId
                   ? (data.imageUris[step.customImageId] ?? null)
                   : null;
@@ -303,6 +308,7 @@ export default function TemplateDetailScreen() {
                         backgroundColor: colors.surface,
                         borderColor: colors.border,
                         borderRadius: radii.md,
+                        marginLeft: depth * 18,
                         opacity: pressed ? 0.82 : 1,
                       },
                     ]}>
@@ -340,7 +346,11 @@ export default function TemplateDetailScreen() {
                       <Text
                         style={[typography.tiny, { color: colors.textSubtle, marginTop: 2 }]}
                         numberOfLines={1}>
-                        {step.notes ? 'Tap to preview image and instructions' : 'Tap to preview'}
+                        {childCount > 0
+                          ? `${childCount} ${childCount === 1 ? 'subtask' : 'subtasks'} · Tap to preview`
+                          : step.notes
+                            ? 'Tap to preview image and instructions'
+                            : 'Tap to preview'}
                       </Text>
                     </View>
                   </Pressable>

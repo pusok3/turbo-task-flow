@@ -41,6 +41,7 @@ export type TemplateRow = SyncRow & {
 export type TemplateStepRow = SyncRow & {
   id: string;
   template_id: string;
+  parent_step_id: string | null;
   sort_order: number;
   title: string;
   notes: string;
@@ -139,6 +140,7 @@ export function rowToTemplateStep(row: TemplateStepRow): TemplateStep {
   return {
     id: row.id,
     templateId: row.template_id,
+    parentStepId: row.parent_step_id ?? null,
     sortOrder: Number(row.sort_order),
     title: row.title,
     notes: row.notes,
@@ -171,6 +173,8 @@ function parseSnapshot(row: TaskRow): TemplateSnapshot {
           .filter((step) => step && typeof step.title === 'string')
           .map((step) => ({
             sourceStepId: typeof step.sourceStepId === 'string' ? step.sourceStepId : '',
+            parentSourceStepId:
+              typeof step.parentSourceStepId === 'string' ? step.parentSourceStepId : null,
             title: step.title,
             notes: typeof step.notes === 'string' ? step.notes : '',
             assetKey: typeof step.assetKey === 'string' ? step.assetKey : null,

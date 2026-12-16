@@ -1,4 +1,5 @@
 import { DATA_RECORD_PREFIX, DATA_SCHEMA_VERSION } from '@/config';
+import { MAX_SUBTASK_LAYERS } from '@/domain/checklistTree';
 import {
   ENTITY_TYPES,
   type Attachment,
@@ -78,6 +79,7 @@ export type TemplateRemoteRecord = BaseRemote & {
 export type TemplateStepRemoteRecord = BaseRemote & {
   entityType: 'template_step';
   templateId: string;
+  parentStepId: string | null;
   sortOrder: number;
   title: string;
   notes: string;
@@ -260,8 +262,14 @@ function stripBase(record: Record<string, unknown>): BaseRemote {
 
 function validateSnapshotStep(value: unknown): SnapshotStep {
   const step = assertRecord(value);
+  const sourceStepId = idValue(step, 'sourceStepId');
+  const parentSourceStepId = optionalNullableId(step, 'parentSourceStepId');
+  if (parentSourceStepId === sourceStepId) {
+    throw new RemoteDataError('A template snapshot step cannot be its own parent.');
+  }
   return {
-    sourceStepId: idValue(step, 'sourceStepId'),
+    sourceStepId,
+    parentSourceStepId,
     title: text(step, 'title', { max: MAX_TITLE }),
     notes: text(step, 'notes', { allowEmpty: true }),
     assetKey: assetKey(step, 'assetKey'),
@@ -275,6 +283,32 @@ function validateSnapshot(value: unknown): TemplateSnapshot {
   if (!Array.isArray(stepsValue) || stepsValue.length > MAX_STEPS) {
     throw new RemoteDataError('Template snapshot steps are invalid.');
   }
+  const steps = stepsValue.map(validateSnapshotStep);
+  const parentById = new Map(steps.map((step) => [step.sourceStepId, step.parentSourceStepId]));
+  if (parentById.size !== steps.length) {
+    throw new RemoteDataError('Template snapshot contains duplicate step IDs.');
+  }
+  for (const step of steps) {
+    let parentId = step.parentSourceStepId;
+    let depth = 0;
+    const seen = new Set<string>([step.sourceStepId]);
+    while (parentId) {
+      if (seen.has(parentId)) {
+        throw new RemoteDataError('Template snapshot contains a subtask cycle.');
+      }
+      if (!parentById.has(parentId)) {
+        throw new RemoteDataError('Template snapshot references a missing parent step.');
+      }
+      seen.add(parentId);
+      depth += 1;
+      if (depth > MAX_SUBTASK_LAYERS) {
+        throw new RemoteDataError(
+          `Template snapshot subtasks cannot be nested more than ${MAX_SUBTASK_LAYERS} levels deep.`,
+        );
+      }
+      parentId = parentById.get(parentId) ?? null;
+    }
+  }
   return {
     templateId: idValue(snapshot, 'templateId'),
     title: text(snapshot, 'title', { max: MAX_TITLE }),
@@ -283,7 +317,7 @@ function validateSnapshot(value: unknown): TemplateSnapshot {
     customImageId: nullableId(snapshot, 'customImageId'),
     categoryId: idValue(snapshot, 'categoryId'),
     categoryLabel: text(snapshot, 'categoryLabel', { max: 80 }),
-    steps: stepsValue.map(validateSnapshotStep),
+    steps,
   };
 }
 
@@ -327,17 +361,23 @@ export function parseRemoteRecord(raw: unknown, expected?: EntityType): RemoteRe
         stepOrder: order,
       };
     }
-    case 'template_step':
+    case 'template_step': {
+      const parentStepId = optionalNullableId(record, 'parentStepId');
+      if (parentStepId === base.id) {
+        throw new RemoteDataError('A template step cannot be its own parent.');
+      }
       return {
         ...base,
         entityType: 'template_step',
         templateId: idValue(record, 'templateId'),
+        parentStepId,
         sortOrder: integer(record, 'sortOrder'),
         title: text(record, 'title', { max: MAX_TITLE }),
         notes: text(record, 'notes', { allowEmpty: true }),
         assetKey: assetKey(record, 'assetKey'),
         customImageId: nullableId(record, 'customImageId'),
       };
+    }
     case 'instance': {
       const status = record.status;
       if (typeof status !== 'string' || !REMOTE_STATUSES.includes(status as TaskStatus)) {
@@ -525,6 +565,7 @@ export function templateStepToRemote(step: TemplateStep): TemplateStepRemoteReco
     ...baseFrom(step, 'template_step'),
     entityType: 'template_step',
     templateId: step.templateId,
+    parentStepId: step.parentStepId,
     sortOrder: step.sortOrder,
     title: step.title,
     notes: step.notes,

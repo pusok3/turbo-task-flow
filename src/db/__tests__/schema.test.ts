@@ -13,8 +13,8 @@ describe('versioned schema migrations', () => {
   it('migrates a new database to the current version and creates all tables', async () => {
     const driver = new NodeSqliteDriver();
     try {
-      expect(MIGRATIONS.map((migration) => migration.version)).toEqual([1, 2]);
-      expect(SCHEMA_VERSION).toBe(2);
+      expect(MIGRATIONS.map((migration) => migration.version)).toEqual([1, 2, 3]);
+      expect(SCHEMA_VERSION).toBe(3);
       await migrateDatabase(driver);
       const version = await driver.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
       expect(version?.user_version).toBe(SCHEMA_VERSION);
@@ -59,6 +59,10 @@ describe('versioned schema migrations', () => {
         'PRAGMA table_info(instance_steps)',
       );
       expect(columns.map((column) => column.name)).toContain('parent_instance_step_id');
+      const templateColumns = await driver.getAllAsync<{ name: string }>(
+        'PRAGMA table_info(template_steps)',
+      );
+      expect(templateColumns.map((column) => column.name)).toContain('parent_step_id');
       const version = await driver.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
       expect(version?.user_version).toBe(SCHEMA_VERSION);
     } finally {

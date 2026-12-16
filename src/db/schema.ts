@@ -194,6 +194,14 @@ CREATE INDEX IF NOT EXISTS idx_instance_steps_parent
   ON instance_steps(instance_id, parent_instance_step_id, sort_order);
 `,
   },
+  {
+    version: 3,
+    sql: `
+ALTER TABLE template_steps ADD COLUMN parent_step_id TEXT;
+CREATE INDEX IF NOT EXISTS idx_template_steps_parent
+  ON template_steps(template_id, parent_step_id, sort_order);
+`,
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;

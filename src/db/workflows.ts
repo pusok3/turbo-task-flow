@@ -1,7 +1,12 @@
 import { getDatabase } from '@/db/client';
 import type { SqlDriver } from '@/db/driver';
 import type { CategoryRow, InstanceStepRow, TaskRow, TemplateRow, TemplateStepRow } from '@/db/mappers';
-import { rowToAttachment, rowToTask, rowToTemplate } from '@/db/mappers';
+import {
+  rowToAttachment,
+  rowToTask,
+  rowToTemplate,
+  rowToTemplateStep,
+} from '@/db/mappers';
 import { enqueueEntity } from '@/db/outbox';
 import { SEED_DONE_KEY, getSetting } from '@/db/settings';
 import type {
@@ -13,7 +18,7 @@ import type {
   TemplateDraft,
   TemplateSnapshot,
 } from '@/domain/models';
-import { MAX_SUBTASK_LAYERS } from '@/domain/checklistTree';
+import { MAX_SUBTASK_LAYERS, buildTemplateStepTree } from '@/domain/checklistTree';
 import {
   STARTER_CATEGORIES,
   STARTER_SEED_TIMESTAMP,
@@ -77,11 +82,54 @@ function validateStepDraft(step: StepDraft): StepDraft {
   const art = normalizeArt(step.assetKey, step.customImageId);
   return {
     id: step.id,
+    parentStepId: pickNullable(step.parentStepId ?? null),
     title: requiredTitle(step.title, 'Step title', MAX_STEP_TITLE),
     notes: optionalText(step.notes ?? '', MAX_NOTES),
     assetKey: art.assetKey,
     customImageId: art.customImageId,
   };
+}
+
+/**
+ * Validates the parent links of a template draft. Parent references must point
+ * to another step in the same draft and the tree may not exceed five subtask
+ * layers below a root. This complements the task-instance depth check.
+ */
+function validateStepHierarchy(steps: StepDraft[]): void {
+  const byId = new Map<string, StepDraft>();
+  for (const step of steps) {
+    if (!step.id) continue;
+    if (byId.has(step.id)) {
+      throw new DataValidationError('Two steps have the same ID.');
+    }
+    byId.set(step.id, step);
+  }
+  for (const step of steps) {
+    if (!step.parentStepId) continue;
+    if (!step.id) {
+      throw new DataValidationError('A subtask parent is not available. Reopen the template editor.');
+    }
+    let parentId: string | null = step.parentStepId;
+    let depth = 0;
+    const seen = new Set<string>([step.id]);
+    while (parentId) {
+      if (seen.has(parentId)) {
+        throw new DataValidationError('A template subtask cannot be its own ancestor.');
+      }
+      const parent = byId.get(parentId);
+      if (!parent) {
+        throw new DataValidationError('A subtask parent is no longer available in this template.');
+      }
+      seen.add(parentId);
+      depth += 1;
+      if (depth > MAX_SUBTASK_LAYERS) {
+        throw new DataValidationError(
+          `Subtasks can only be nested ${MAX_SUBTASK_LAYERS} levels deep.`,
+        );
+      }
+      parentId = parent.parentStepId ?? null;
+    }
+  }
 }
 
 function validateTemplateDraft(input: TemplateDraft): {
@@ -98,6 +146,7 @@ function validateTemplateDraft(input: TemplateDraft): {
   if (steps.length > MAX_STEPS) {
     throw new DataValidationError(`A template can have at most ${MAX_STEPS} steps.`);
   }
+  validateStepHierarchy(steps);
   const categoryId = input.categoryId.trim();
   if (!categoryId) throw new DataValidationError('Choose a category.');
   return {
@@ -146,7 +195,7 @@ async function insertTemplateRecord(
 ): Promise<{ templateId: string; stepIds: string[] }> {
   const templateId = input.id ?? newId();
   const stepIds: string[] = input.steps.map(
-    (_step, index) => input.stepIds?.[index] ?? newId(),
+    (step, index) => step.id ?? input.stepIds?.[index] ?? newId(),
   );
   const dirty = input.dirty === false ? 0 : 1;
   await db.runAsync(
@@ -170,12 +219,13 @@ async function insertTemplateRecord(
     const step = input.steps[index];
     await db.runAsync(
       `INSERT INTO template_steps (
-         id, template_id, sort_order, title, notes, asset_key, custom_image_id,
+         id, template_id, parent_step_id, sort_order, title, notes, asset_key, custom_image_id,
          created_at, updated_at, deleted_at, revision, base_revision, base_hash,
          remote_file_id, remote_fingerprint, dirty, synced_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, 0, NULL, NULL, NULL, ?, NULL)`,
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, 0, NULL, NULL, NULL, ?, NULL)`,
       stepIds[index],
       templateId,
+      step.parentStepId ?? null,
       index,
       step.title,
       step.notes,
@@ -401,9 +451,21 @@ export async function updateTemplate(templateId: string, input: TemplateDraft): 
       templateId,
     );
     const existingById = new Map(activeSteps.map((step) => [step.id, step]));
+    const allKnownStepIds = new Set(
+      (await db.getAllAsync<{ id: string }>('SELECT id FROM template_steps')).map(
+        (step) => step.id,
+      ),
+    );
     const nextIds: string[] = [];
     for (const step of normalized.steps) {
-      const reuse = step.id && existingById.has(step.id) ? step.id : newId();
+      if (step.id && existingById.has(step.id)) {
+        nextIds.push(step.id);
+        continue;
+      }
+      if (step.id && allKnownStepIds.has(step.id)) {
+        throw new DataValidationError('A new step reused an existing step ID.');
+      }
+      const reuse = step.id ?? newId();
       nextIds.push(reuse);
     }
 
@@ -440,12 +502,13 @@ export async function updateTemplate(templateId: string, input: TemplateDraft): 
       if (!existing) {
         await db.runAsync(
           `INSERT INTO template_steps (
-             id, template_id, sort_order, title, notes, asset_key, custom_image_id,
+             id, template_id, parent_step_id, sort_order, title, notes, asset_key, custom_image_id,
              created_at, updated_at, deleted_at, revision, base_revision, base_hash,
              remote_file_id, remote_fingerprint, dirty, synced_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, 0, NULL, NULL, NULL, 1, NULL)`,
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, 0, NULL, NULL, NULL, 1, NULL)`,
           stepId,
           templateId,
+          step.parentStepId ?? null,
           index,
           step.title,
           step.notes,
@@ -457,6 +520,7 @@ export async function updateTemplate(templateId: string, input: TemplateDraft): 
         await enqueueEntity(db, 'template_step', stepId, now);
       } else if (
         Number(existing.sort_order) !== index ||
+        (existing.parent_step_id ?? null) !== (step.parentStepId ?? null) ||
         existing.title !== step.title ||
         existing.notes !== step.notes ||
         (existing.asset_key ?? null) !== step.assetKey ||
@@ -464,9 +528,11 @@ export async function updateTemplate(templateId: string, input: TemplateDraft): 
       ) {
         await db.runAsync(
           `UPDATE template_steps
-           SET sort_order = ?, title = ?, notes = ?, asset_key = ?, custom_image_id = ?,
+           SET parent_step_id = ?, sort_order = ?, title = ?, notes = ?, asset_key = ?,
+               custom_image_id = ?,
                updated_at = ?, revision = revision + 1, dirty = 1
            WHERE id = ?`,
+          step.parentStepId ?? null,
           index,
           step.title,
           step.notes,
@@ -510,6 +576,10 @@ export async function duplicateTemplate(templateId: string): Promise<string> {
        ORDER BY sort_order ASC, id ASC`,
       templateId,
     );
+    const orderedSteps = buildTemplateStepTree(stepRows.map(rowToTemplateStep)).rows.map(
+      (row) => row.step,
+    );
+    const idMap = new Map(orderedSteps.map((step) => [step.id, newId()]));
     const suffix = ' (copy)';
     const baseTitle = row.title.slice(0, MAX_TITLE - suffix.length);
     const result = await insertTemplateRecord(db, {
@@ -518,12 +588,14 @@ export async function duplicateTemplate(templateId: string): Promise<string> {
       coverAsset: row.cover_asset,
       customImageId: row.custom_image_id,
       description: row.description,
-      steps: stepRows.map((step) => ({
+      steps: orderedSteps.map((step) => ({
         title: step.title,
         notes: step.notes,
-        assetKey: step.asset_key,
-        customImageId: step.custom_image_id,
+        parentStepId: step.parentStepId ? (idMap.get(step.parentStepId) ?? null) : null,
+        assetKey: step.assetKey,
+        customImageId: step.customImageId,
       })),
+      stepIds: orderedSteps.map((step) => idMap.get(step.id)!),
       now,
     });
     newTemplateId = result.templateId;
@@ -574,7 +646,14 @@ export async function deleteTemplate(templateId: string): Promise<void> {
 function snapshotFromTemplate(
   template: { id: string; title: string; description: string; coverAsset: string | null; customImageId: string | null; categoryId: string },
   categoryLabel: string,
-  steps: { id: string; title: string; notes: string; assetKey: string | null; customImageId: string | null }[],
+  steps: {
+    id: string;
+    parentStepId: string | null;
+    title: string;
+    notes: string;
+    assetKey: string | null;
+    customImageId: string | null;
+  }[],
 ): TemplateSnapshot {
   return {
     templateId: template.id,
@@ -586,6 +665,7 @@ function snapshotFromTemplate(
     categoryLabel,
     steps: steps.map((step) => ({
       sourceStepId: step.id,
+      parentSourceStepId: step.parentStepId ?? null,
       title: step.title,
       notes: step.notes,
       assetKey: step.assetKey,
@@ -600,7 +680,7 @@ async function insertTaskFromSource(
     title: string;
     sourceTemplateId: string | null;
     snapshot: TemplateSnapshot;
-    steps: (SnapshotStep | { title: string; notes: string; assetKey: string | null; customImageId: string | null })[];
+    steps: SnapshotStep[];
     now: string;
   },
 ): Promise<string> {
@@ -626,23 +706,29 @@ async function insertTaskFromSource(
     input.now,
   );
   await enqueueEntity(db, 'instance', id, input.now);
+  const instanceStepIds = input.steps.map(() => newId());
+  const idBySourceStep = new Map<string, string>();
+  input.steps.forEach((step, index) => {
+    if (step.sourceStepId) idBySourceStep.set(step.sourceStepId, instanceStepIds[index]);
+  });
   for (let index = 0; index < input.steps.length; index += 1) {
     const step = input.steps[index];
-    const stepId = newId();
-    const sourceStepId =
-      'sourceStepId' in step && typeof step.sourceStepId === 'string' && step.sourceStepId
-        ? step.sourceStepId
-        : null;
+    const stepId = instanceStepIds[index];
+    const sourceStepId = step.sourceStepId || null;
+    const parentInstanceStepId = step.parentSourceStepId
+      ? (idBySourceStep.get(step.parentSourceStepId) ?? null)
+      : null;
     await db.runAsync(
       `INSERT INTO instance_steps (
          id, instance_id, source_step_id, parent_instance_step_id, sort_order, title, notes,
          asset_key, custom_image_id,
          checked, checked_at, created_at, updated_at, deleted_at, revision, base_revision,
          base_hash, remote_file_id, remote_fingerprint, dirty, synced_at
-       ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, 0, NULL, ?, ?, NULL, 1, 0, NULL, NULL, NULL, 1, NULL)`,
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, NULL, 1, 0, NULL, NULL, NULL, 1, NULL)`,
       stepId,
       id,
       sourceStepId,
+      parentInstanceStepId,
       index,
       step.title,
       step.notes,
@@ -679,16 +765,11 @@ export async function startTaskFromTemplate(
       'SELECT * FROM categories WHERE id = ?',
       templateRow.category_id,
     );
+    const stepTree = buildTemplateStepTree(stepRows.map(rowToTemplateStep));
     const snapshot = snapshotFromTemplate(
       rowToTemplate(templateRow),
       category?.label ?? 'Other',
-      stepRows.map((row) => ({
-        id: row.id,
-        title: row.title,
-        notes: row.notes,
-        assetKey: row.asset_key,
-        customImageId: row.custom_image_id,
-      })),
+      stepTree.rows.map((row) => row.step),
     );
     taskId = await insertTaskFromSource(db, {
       title: taskTitle(customTitle, templateRow.title),
@@ -1195,13 +1276,7 @@ export async function repeatTask(
 
     let sourceTemplateId = task.source_template_id;
     let snapshot: TemplateSnapshot | null = null;
-    let sourceSteps: {
-      sourceStepId: string;
-      title: string;
-      notes: string;
-      assetKey: string | null;
-      customImageId: string | null;
-    }[] = [];
+    let sourceSteps: SnapshotStep[] = [];
 
     if (sourceTemplateId) {
       const templateRow = await db.getFirstAsync<TemplateRow>(
@@ -1220,13 +1295,12 @@ export async function repeatTask(
             templateRow.category_id,
           );
           const template = rowToTemplate(templateRow);
-          snapshot = snapshotFromTemplate(template, category?.label ?? task.category_label, templateSteps.map((row) => ({
-            id: row.id,
-            title: row.title,
-            notes: row.notes,
-            assetKey: row.asset_key,
-            customImageId: row.custom_image_id,
-          })));
+          const stepTree = buildTemplateStepTree(templateSteps.map(rowToTemplateStep));
+          snapshot = snapshotFromTemplate(
+            template,
+            category?.label ?? task.category_label,
+            stepTree.rows.map((row) => row.step),
+          );
           sourceSteps = snapshot.steps;
         }
       }

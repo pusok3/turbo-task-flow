@@ -111,10 +111,10 @@ npm run check:folders
 This only lists both folders and prints counts/versions. Live result for the configured personal folders (record count includes tombstones):
 
 ```
-[check] Data folder: 66 record file(s), manifest present.
+[check] Data folder: 91 record file(s), manifest present.
 [check] Data manifest schema 1 generated ...
 [check] Release folder: latest.json present, APK present.
-[check] Published release: 1.1.0 (versionCode 2).
+[check] Published release: 1.2.0 (versionCode 3).
 ```
 
 An unauthenticated API-key listing of either private folder now returns no files, confirming public link access is gone. Do not commit `.env.release.local`, the keystore or `release-credentials/`; they are gitignored.

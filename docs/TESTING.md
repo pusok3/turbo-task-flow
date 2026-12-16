@@ -1,6 +1,6 @@
 # Testing
 
-Last updated for version 1.1.0 (versionCode 2).
+Last updated for version 1.2.0 (versionCode 3).
 
 ## Result summary
 
@@ -9,20 +9,20 @@ Last updated for version 1.1.0 (versionCode 2).
 | TypeScript | `npx tsc --noEmit` | Passed |
 | ESLint | `npx expo lint` | Passed (no errors/warnings) |
 | Expo Doctor | `npx expo-doctor` | **20/20 checks passed** |
-| Automated tests | `npx jest --runInBand` | **9 suites / 75 tests passed** |
+| Automated tests | `npx jest --runInBand` | **9 suites / 80 tests passed** |
 | Android prebuild | `npx expo prebuild --platform android --no-install` | Passed |
-| Debug APK | `./gradlew :app:assembleDebug -PreactNativeArchitectures=arm64-v8a --no-daemon` | BUILD SUCCESSFUL; `dist/app-debug.apk` (83 MB) |
-| Signed private release | `npm run release:android -- --bump minor --notes "Nested dynamic subtasks…"` | Passed; built 1.1.0 (2), signed, uploaded `app-release.apk` + `latest.json`, remote size/MD5 verified, manifest read back |
+| Debug APK | `./gradlew :app:assembleDebug -PreactNativeArchitectures=arm64-v8a --no-daemon` | BUILD SUCCESSFUL; `dist/app-debug.apk` (82 MB) |
+| Signed private release | `npm run release:android -- --bump minor --notes "New Turbo Work Flows logo…"` | Passed; built 1.2.0 (3), signed, uploaded `app-release.apk` + `latest.json`, remote size/MD5 verified, manifest read back |
 | Release signer | `apksigner verify --print-certs` | Passed: `55:9F:…:C0:19`, matches `release.config.json` |
-| APK metadata | `aapt2 dump badging dist/app-release.apk` | `com.pusok3.turbotaskflow`, versionCode 2, versionName 1.1.0, minSdk 24 |
-| Release SHA-256 | local `shasum -a 256` | `fd80130f83ce7d1917f5213be65b99b212260f0d272fff052b96b2cf7b0b2192` |
-| Release size | local stat / Drive | 48.77 MB (51,141,616 bytes) |
+| APK metadata | `aapt2 dump badging dist/app-release.apk` | `com.pusok3.turbotaskflow`, versionCode 3, versionName 1.2.0, minSdk 24 |
+| Release SHA-256 | local `shasum -a 256` | `b614dcfb2a59179cab46a2f167e620225cfe91006a5074bf6d26b2492ab0fec0` |
+| Release size | local stat / Drive | 48.10 MB (50,434,017 bytes) |
 | Emulator smoke test | Pixel 6 AVD, Android 16 / API 36, arm64-v8a, signed release APK | Passed for offline flows and theme/scaling checks |
 | Live private sync | Final embedded-auth APK, fresh emulator data | Automatic push uploaded 26 starter records + manifest; status became **Synced** |
 | Live manual pull check | Settings → Check for Data Updates | Authenticated to private Data folder and displayed “Up to date — no newer Drive data was found.” |
 | Live update check | Settings → Check for Updates | Authenticated to private Release folder, read `latest.json`, displayed “You're using the latest version.” |
-| Live revision checks | 1.1.0 install over 1.0.0 | Update preserved templates/app data; in-app check on 1.1.0 reports current |
-| Folder diagnostic | `npm run check:folders` | Passed; Data folder 66 record files (includes deletion tombstones) + manifest, Release folder latest.json + APK, published 1.1.0 (2) |
+| Live revision checks | 1.2.0 install over 1.1.0 | Update preserved templates/app data; in-app check on 1.2.0 reports current |
+| Folder diagnostic | `npm run check:folders` | Passed; Data folder 91 record files (includes deletion tombstones) + manifest, Release folder latest.json + APK, published 1.2.0 (3) |
 | Folder privacy | API-key-only Drive listing without OAuth | Both folders return no files; folder metadata is not publicly readable |
 
 Live sync push, manual pull check and update metadata check have now been run on the private build. Live two-device conflict/pull-apply, a live newer-version APK download/install, and physical-device tests remain pending (see the end of this document).
@@ -41,7 +41,7 @@ PASS src/db/__tests__/schema.test.ts
 PASS src/lib/__tests__/sha256.test.ts
 
 Test Suites: 9 passed, 9 total
-Tests:       75 passed, 75 total
+Tests:       80 passed, 80 total
 ```
 
 - DB tests use Node's built-in SQLite through a small driver (`src/db/__tests__/nodeDriver.ts`) that runs the same migrations, SQL, transactions and outbox logic as the app. Native `expo-sqlite` itself is exercised only by the Android build/emulator (the app starts and persists successfully there).
@@ -56,6 +56,7 @@ Tests:       75 passed, 75 total
 - Create a template with title, category, description, instructions, built-in artwork, custom attachment reference, and validation failures.
 - Edit title/category/cover/description, reorder steps, add a step, remove a step (tombstone queued), and verify step order.
 - Duplicate with independent step IDs; delete a template without touching another.
+- Create nested template subtasks, duplicate the tree with remapped IDs, update the tree to add/remove descendants, and reject missing parents, cycles and trees deeper than five layers beneath a root.
 - Category add/rename/delete, duplicate-name rejection, and refusal to delete a category used by templates.
 - Outbox coalescing for rapid edits preserves one final queued operation.
 
@@ -69,6 +70,7 @@ Tests:       75 passed, 75 total
 - Pause, resume, archive, and soft-delete a task; tombstones are queued.
 - Task-level note edits, instance-step edits, and ad-hoc steps never mutate templates or sibling tasks.
 - Add nested subtasks at every depth through five subtask layers, reject a sixth level, cascade-delete a parent's descendants as tombstones, and leave the template/sibling tasks unchanged.
+- Start and repeat tasks from a nested template, and repeat after the template is deleted, preserving snapshot `parentSourceStepId` and instance `parentInstanceStepId` links.
 - Edit a task's image (built-in or default), verify the template and sibling task keep their images, and clear the task image back to the default.
 - Clear only completed/archived history while keeping active/paused tasks, categories and templates; clear every task status with Delete All Progress while keeping templates and categories; both are idempotent.
 - Completed/archived instances reject step mutations.
@@ -78,7 +80,7 @@ Tests:       75 passed, 75 total
 
 - Templates and partially checked progress survive closing and reopening a file-backed database, and the persistent queue is retained.
 - Fresh v0 → current migration creates all tables and sets `PRAGMA user_version`.
-- Upgrade from the version-1 schema adds `instance_steps.parent_instance_step_id`.
+- Upgrades from version 1 add `instance_steps.parent_instance_step_id`; version 2 adds `template_steps.parent_step_id`.
 - Migration is idempotent; a database from a newer schema is refused.
 - SHA/stability helpers match Node's SHA-256 for ASCII/UTF-8/bytes, and canonical JSON is key-order independent.
 
@@ -87,6 +89,7 @@ Tests:       75 passed, 75 total
 - Drive file name round-trips for all six entity types; manifests/unrelated names are ignored.
 - Records validate schema, entity type, revision, timestamps, title/text limits, step order, snapshot, task status, MIME type, base64 format, attachment size limit and attachment SHA-256; invalid data is rejected.
 - Missing `parentInstanceStepId` on older instance-step records is treated as null; matching parent IDs survive round trip and self-parent records are rejected.
+- Template-step `parentStepId` and snapshot-step `parentSourceStepId` survive round trips; legacy records without them load with null parents, and missing/cyclic/too-deep snapshot trees are rejected.
 - `appProperties` contain app/type/ID/revision/hash/deleted/label with bounded UTF-8 labels.
 - Pull plan: new, updated, removed, remote-removal-of-deleted-local, never-synced local, duplicate remote files and conflict cases.
 - Dirty local plus newer remote is always a conflict, never a silent update.
@@ -142,16 +145,16 @@ export ANDROID_SDK_ROOT="$ANDROID_HOME"
 npx expo prebuild --platform android --no-install
 (cd android && ./gradlew :app:assembleDebug -PreactNativeArchitectures=arm64-v8a --no-daemon)
 npm run release:android:dry
-npm run release:android -- --bump minor --notes "Nested dynamic subtasks…"
+npm run release:android -- --bump minor --notes "New Turbo Work Flows logo, app icon and splash; nested subtasks in templates and tasks; collapsed parents hide subtasks; live drag preview in the template editor; Settings exits to Tasks; thinner task header."
 ```
 
 Build results:
 
-- Debug: BUILD SUCCESSFUL, 403 tasks, final incremental 1m31s; 83 MB debug APK (verbose debug symbols and native debug builds; not comparable in size with release).
-- Private release: BUILD SUCCESSFUL, 662 tasks, Arm64-only, signed with the dedicated Turbo Task Flow keystore, version 1.1.0 (2), 48.77 MB / 51,141,616 bytes.
+- Debug: BUILD SUCCESSFUL, 403 tasks, final incremental 1m30s; 82 MB / 86,143,985-byte debug APK (verbose debug symbols and native debug builds; not comparable in size with release).
+- Private release: BUILD SUCCESSFUL, 662 tasks, Arm64-only, signed with the dedicated Turbo Task Flow keystore, version 1.2.0 (3), 48.10 MB / 50,434,017 bytes.
 - Release signer certificate SHA-256 matches `release.config.json`:
   `55:9F:DF:CD:FC:C9:ED:DA:E5:43:34:A6:32:F2:A4:18:3A:0E:A8:DB:4E:7E:F7:B0:A9:01:05:7D:6E:9D:C0:19`.
-- `aapt2 dump badging`: `com.pusok3.turbotaskflow`, versionCode 2, versionName 1.1.0, compileSdk 37, minSdk 24.
+- `aapt2 dump badging`: `com.pusok3.turbotaskflow`, versionCode 3, versionName 1.2.0, compileSdk 37, minSdk 24.
 - Final APK SHA-256 matches `dist/latest.json`.
 - The final private APK intentionally contains the embedded private-build Drive authorization and both private folder IDs. It is not suitable for public distribution; both remote folders are private. No credential values appear in this repository or in `.env.release.example`.
 - `npm run release:android` uploaded the APK first, verified its remote size and MD5, then uploaded `latest.json`, verified it, and read it back. `npm run check:folders` now reports the published release.
@@ -202,6 +205,18 @@ Installed the signed 1.1.0 APK over the signed 1.0.0 build with `adb install -r`
 - Opened the final app and ran **Check for Updates** against the published 1.1.0 manifest; it displayed "You're using the latest version."
 - No React Native JS errors or warnings appeared in logcat during these checks.
 
+### Version 1.2.0 revision checks
+
+Installed the signed 1.2.0 APK over the signed 1.1.0 build with `adb install -r`; local templates and settings were preserved. The running package reports versionName 1.2.0 / versionCode 3.
+
+- In both light and dark themes, the Tasks/Templates/History headers use the supplied horizontal Turbo Work Flows logo. Generated Android launcher, adaptive-icon background/foreground/monochrome and splash resources contain the supplied brand assets.
+- Created a template with a nested subtask in the editor, added a second root and dragged the first root block past it. A mid-drag capture showed the sibling cards shifting while the dragged block followed the finger; release committed the reordered steps.
+- Template detail showed the subtask indented with a child count. Starting a task from the template produced 3 instance steps, with the subtask's `parentInstanceStepId` pointing at its parent. Collapsing the parent hid the subtask (and its action buttons); **NEXT** moved to the parent while the CHECKLIST count stayed 0/3.
+- Verified the synced Drive records: template step `parentStepId`, snapshot `parentSourceStepId` and instance `parentInstanceStepId` all contained the expected parent ID. The test task and template were soft-deleted after verification; no unrelated records were changed.
+- Opened Settings from Templates and pressed the header back button, then repeated with hardware back. Both exited to the **Tasks** tab. With the Delete All Progress confirmation sheet open, hardware back closed the sheet and stayed in Settings.
+- Opened the final app and ran **Check for Updates** against the published 1.2.0 manifest; it displayed “You're using the latest version.”
+- Logcat showed no React Native JS errors or warnings during the final install and update check.
+
 ## Pending live checks
 
 The private folders and embedded authorization are now configured and live-tested for:
@@ -209,7 +224,8 @@ The private folders and embedded authorization are now configured and live-teste
 - Automatic starter-data upload against the real Data folder.
 - Manual pull check and update metadata check against the real private folders.
 - Release publication (`app-release.apk` + `latest.json`) and folder privacy.
-- Nested subtask sync (parent relation reached Drive), task image edits/default fallback, custom dialog guards, double-CONFIRM sheets, and installing 1.1.0 over 1.0.0 with local data retained.
+- Nested task subtask sync (parent relation reached Drive), task image edits/default fallback, custom dialog guards, double-CONFIRM sheets, and installing 1.1.0 over 1.0.0 with local data retained.
+- Nested template subtask save/start/repeat, parent relations in template-step/snapshot/instance-step Drive records, collapsed-parent hiding, Settings exit to Tasks, header/hardware back behavior, live drag preview, supplied brand/icon assets, and installing 1.2.0 over the previous release with local data retained.
 
 Still pending:
 
@@ -228,6 +244,8 @@ The earlier credential-free dry-run APK correctly showed “Google Drive data sy
 - Native Google Sign-In requires a Google Cloud Web client + Android OAuth client for this package/SHA-1; this is build configuration and is intentionally absent from source control.
 
 ## Screenshots from the signed release build
+
+These captures are from the 1.1.0 UI; feature flows remain representative, but 1.2.0 replaces the header wordmark with the supplied horizontal logo and uses a slimmer task header.
 
 - [Tasks, light theme](screenshots/tasks-light.png)
 - [Templates, light theme](screenshots/templates-light.png)

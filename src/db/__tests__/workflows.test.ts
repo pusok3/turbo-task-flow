@@ -276,6 +276,253 @@ describe('template create/edit/reorder/duplicate/delete', () => {
     expect((await getTemplateWithSteps(source.id))?.steps).toHaveLength(8);
   });
 
+  it('creates nested template subtasks and preserves the tree through task start, repeat and duplication', async () => {
+    const category = (await listCategories())[0];
+    const rootId = 'stp-root-0001';
+    const childId = 'stp-child-0001';
+    const grandchildId = 'stp-grand-0001';
+    const templateId = await createTemplate({
+      title: 'Nested workflow',
+      categoryId: category.id,
+      coverAsset: 'folder',
+      customImageId: null,
+      description: 'Nested steps',
+      steps: [
+        {
+          id: rootId,
+          parentStepId: null,
+          title: 'Root step',
+          notes: '',
+          assetKey: null,
+          customImageId: null,
+        },
+        {
+          id: childId,
+          parentStepId: rootId,
+          title: 'Child step',
+          notes: '',
+          assetKey: null,
+          customImageId: null,
+        },
+        {
+          id: grandchildId,
+          parentStepId: childId,
+          title: 'Grandchild step',
+          notes: '',
+          assetKey: null,
+          customImageId: null,
+        },
+      ],
+    });
+    const template = (await getTemplateWithSteps(templateId))!;
+    expect(template.steps.map((step) => step.parentStepId)).toEqual([null, rootId, childId]);
+
+    const taskId = await startTaskFromTemplate(templateId, 'Nested run');
+    const task = (await getTaskWithSteps(taskId))!;
+    expect(task.snapshot.steps.map((step) => step.parentSourceStepId)).toEqual([
+      null,
+      rootId,
+      childId,
+    ]);
+    const steps = new Map(task.steps.map((step) => [step.title, step]));
+    expect(steps.get('Child step')?.parentInstanceStepId).toBe(steps.get('Root step')?.id);
+    expect(steps.get('Grandchild step')?.parentInstanceStepId).toBe(steps.get('Child step')?.id);
+
+    const repeatedId = await repeatTask(taskId);
+    const repeated = (await getTaskWithSteps(repeatedId))!;
+    const repeatedSteps = new Map(repeated.steps.map((step) => [step.title, step]));
+    expect(repeatedSteps.get('Child step')?.parentInstanceStepId).toBe(
+      repeatedSteps.get('Root step')?.id,
+    );
+    expect(repeatedSteps.get('Grandchild step')?.parentInstanceStepId).toBe(
+      repeatedSteps.get('Child step')?.id,
+    );
+
+    const copyId = await duplicateTemplate(templateId);
+    const copy = (await getTemplateWithSteps(copyId))!;
+    expect(copy.steps).toHaveLength(3);
+    const copyRoot = copy.steps.find((step) => step.title === 'Root step')!;
+    const copyChild = copy.steps.find((step) => step.title === 'Child step')!;
+    const copyGrandchild = copy.steps.find((step) => step.title === 'Grandchild step')!;
+    expect(copyRoot.id).not.toBe(rootId);
+    expect(copyChild.parentStepId).toBe(copyRoot.id);
+    expect(copyGrandchild.parentStepId).toBe(copyChild.id);
+
+    await deleteTemplate(templateId);
+    const fromSnapshotId = await repeatTask(taskId);
+    const fromSnapshot = (await getTaskWithSteps(fromSnapshotId))!;
+    const snapshotSteps = new Map(fromSnapshot.steps.map((step) => [step.title, step]));
+    expect(snapshotSteps.get('Child step')?.parentInstanceStepId).toBe(
+      snapshotSteps.get('Root step')?.id,
+    );
+    expect(snapshotSteps.get('Grandchild step')?.parentInstanceStepId).toBe(
+      snapshotSteps.get('Child step')?.id,
+    );
+  });
+
+  it('updates nested template steps and tombstones a removed subtree', async () => {
+    const category = (await listCategories())[0];
+    const rootId = 'stp-up-root-01';
+    const childId = 'stp-up-child-1';
+    const grandchildId = 'stp-up-grand-1';
+    const templateId = await createTemplate({
+      title: 'Updatable nested workflow',
+      categoryId: category.id,
+      coverAsset: null,
+      customImageId: null,
+      description: '',
+      steps: [
+        {
+          id: rootId,
+          parentStepId: null,
+          title: 'Root',
+          notes: '',
+          assetKey: null,
+          customImageId: null,
+        },
+        {
+          id: childId,
+          parentStepId: rootId,
+          title: 'Child',
+          notes: '',
+          assetKey: null,
+          customImageId: null,
+        },
+      ],
+    });
+    await updateTemplate(templateId, {
+      title: 'Updatable nested workflow',
+      categoryId: category.id,
+      coverAsset: null,
+      customImageId: null,
+      description: '',
+      steps: [
+        {
+          id: rootId,
+          parentStepId: null,
+          title: 'Root',
+          notes: '',
+          assetKey: null,
+          customImageId: null,
+        },
+        {
+          id: childId,
+          parentStepId: rootId,
+          title: 'Child',
+          notes: '',
+          assetKey: null,
+          customImageId: null,
+        },
+        {
+          id: grandchildId,
+          parentStepId: childId,
+          title: 'Grandchild',
+          notes: '',
+          assetKey: null,
+          customImageId: null,
+        },
+      ],
+    });
+    expect((await getTemplateWithSteps(templateId))?.steps.map((step) => step.parentStepId)).toEqual([
+      null,
+      rootId,
+      childId,
+    ]);
+    await updateTemplate(templateId, {
+      title: 'Updatable nested workflow',
+      categoryId: category.id,
+      coverAsset: null,
+      customImageId: null,
+      description: '',
+      steps: [
+        {
+          id: rootId,
+          parentStepId: null,
+          title: 'Root',
+          notes: '',
+          assetKey: null,
+          customImageId: null,
+        },
+      ],
+    });
+    expect((await getTemplateWithSteps(templateId))?.steps.map((step) => step.title)).toEqual([
+      'Root',
+    ]);
+    const db = await getDatabase();
+    for (const id of [childId, grandchildId]) {
+      const row = await db.getFirstAsync<{ deleted_at: string | null }>(
+        'SELECT deleted_at FROM template_steps WHERE id = ?',
+        id,
+      );
+      expect(row?.deleted_at).toBeTruthy();
+      expect(
+        (await listOutboxEntries()).some(
+          (entry) => entry.entityType === 'template_step' && entry.entityId === id,
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it('rejects missing, cyclic and too-deep template subtask trees', async () => {
+    const category = (await listCategories())[0];
+    const base = {
+      title: 'Invalid nested workflow',
+      categoryId: category.id,
+      coverAsset: null,
+      customImageId: null,
+      description: '',
+    };
+    await expect(
+      createTemplate({
+        ...base,
+        steps: [
+          {
+            id: 'stp-bad-child-1',
+            parentStepId: 'stp-missing-1',
+            title: 'Orphan',
+            notes: '',
+            assetKey: null,
+            customImageId: null,
+          },
+        ],
+      }),
+    ).rejects.toThrow(/parent is no longer available/i);
+    await expect(
+      createTemplate({
+        ...base,
+        steps: [
+          {
+            id: 'stp-cycle-0001',
+            parentStepId: 'stp-cycle-0002',
+            title: 'Cycle A',
+            notes: '',
+            assetKey: null,
+            customImageId: null,
+          },
+          {
+            id: 'stp-cycle-0002',
+            parentStepId: 'stp-cycle-0001',
+            title: 'Cycle B',
+            notes: '',
+            assetKey: null,
+            customImageId: null,
+          },
+        ],
+      }),
+    ).rejects.toThrow(/own ancestor/i);
+    const deepSteps = Array.from({ length: 7 }, (_, index) => ({
+      id: `stp-deep-000${index}`,
+      parentStepId: index === 0 ? null : `stp-deep-000${index - 1}`,
+      title: `Deep ${index}`,
+      notes: '',
+      assetKey: null,
+      customImageId: null,
+    }));
+    await expect(createTemplate({ ...base, steps: deepSteps })).rejects.toThrow(
+      /5 levels deep/i,
+    );
+  });
+
   it('refuses to delete a category that is in use but allows deletion when unused', async () => {
     const categories = await listCategories();
     const used = categories[0];

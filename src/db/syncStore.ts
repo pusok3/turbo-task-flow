@@ -406,12 +406,13 @@ async function upsertTemplateStep(
 ): Promise<void> {
   await db.runAsync(
     `INSERT INTO template_steps (
-       id, template_id, sort_order, title, notes, asset_key, custom_image_id,
+       id, template_id, parent_step_id, sort_order, title, notes, asset_key, custom_image_id,
        created_at, updated_at, deleted_at, revision, base_revision, base_hash,
        remote_file_id, remote_fingerprint, dirty, synced_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
      ON CONFLICT(id) DO UPDATE SET
-       template_id = excluded.template_id, sort_order = excluded.sort_order,
+       template_id = excluded.template_id,
+       parent_step_id = excluded.parent_step_id, sort_order = excluded.sort_order,
        title = excluded.title, notes = excluded.notes, asset_key = excluded.asset_key,
        custom_image_id = excluded.custom_image_id, created_at = excluded.created_at,
        updated_at = excluded.updated_at, deleted_at = excluded.deleted_at,
@@ -421,6 +422,7 @@ async function upsertTemplateStep(
        synced_at = excluded.synced_at`,
     record.id,
     record.templateId,
+    record.parentStepId,
     record.sortOrder,
     record.title,
     record.notes,

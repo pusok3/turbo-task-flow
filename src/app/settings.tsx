@@ -1,5 +1,5 @@
 import Constants from 'expo-constants';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import {
   Cloud,
   CloudDownload,
@@ -13,7 +13,7 @@ import {
   TriangleAlert,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { BackHandler, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppUpdateSection } from '@/components/AppUpdateSection';
@@ -148,6 +148,20 @@ export default function SettingsScreen() {
   const [restoringBackup, setRestoringBackup] = useState(false);
   const [dataAction, setDataAction] = useState<'history' | 'progress' | null>(null);
   const offerCheckRunning = useRef(false);
+
+  const leaveSettings = useCallback(() => {
+    router.dismissTo('/');
+  }, [router]);
+
+  useFocusEffect(
+    useCallback(() => {
+      const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+        leaveSettings();
+        return true;
+      });
+      return () => subscription.remove();
+    }, [leaveSettings]),
+  );
 
   const loadInfo = useCallback(async (): Promise<SettingsInfo> => {
     const [lastPullAt, latestBackup] = await Promise.all([
@@ -348,7 +362,7 @@ export default function SettingsScreen() {
 
   return (
     <Screen>
-      <ScreenHeader title="Settings" onBack={() => router.back()} />
+      <ScreenHeader title="Settings" onBack={leaveSettings} />
       <ScrollView
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{

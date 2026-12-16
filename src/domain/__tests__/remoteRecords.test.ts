@@ -115,6 +115,7 @@ function instanceRecord(): InstanceRemoteRecord {
       steps: [
         {
           sourceStepId: 'stp-00000001',
+          parentSourceStepId: null,
           title: 'Rough cut',
           notes: 'Keep it tight',
           assetKey: 'scissors',
@@ -199,6 +200,7 @@ describe('local-to-remote conversion and validation', () => {
         entityType: 'template_step',
         id: 'stp-00000001',
         templateId: 'tpl-00000001',
+        parentStepId: null,
         sortOrder: 0,
         title: 'Rough cut',
         notes: 'Keep it tight',
@@ -289,5 +291,102 @@ describe('local-to-remote conversion and validation', () => {
     expect(() =>
       parseRemoteRecord({ ...legacy, parentInstanceStepId: 'ist-00000001' }, 'instance_step'),
     ).toThrow(RemoteDataError);
+  });
+
+  it('keeps template-step and snapshot subtask relations', () => {
+    const rootId = 'stp-00000001';
+    const childId = 'stp-00000002';
+    const legacyTemplateStep = {
+      ...base(rootId),
+      entityType: 'template_step' as const,
+      id: rootId,
+      templateId: 'tpl-00000001',
+      sortOrder: 0,
+      title: 'Root',
+      notes: '',
+      assetKey: null,
+      customImageId: null,
+    };
+    expect(parseRemoteRecord(legacyTemplateStep, 'template_step')).toMatchObject({
+      parentStepId: null,
+    });
+    expect(
+      parseRemoteRecord(
+        { ...legacyTemplateStep, parentStepId: childId },
+        'template_step',
+      ),
+    ).toMatchObject({ parentStepId: childId });
+    expect(() =>
+      parseRemoteRecord(
+        { ...legacyTemplateStep, parentStepId: rootId },
+        'template_step',
+      ),
+    ).toThrow(/own parent/i);
+
+    const source = instanceRecord().snapshot.steps[0];
+    const snapshot = {
+      ...instanceRecord().snapshot,
+      steps: [
+        { ...source, sourceStepId: rootId, parentSourceStepId: null },
+        { ...source, sourceStepId: childId, parentSourceStepId: rootId },
+      ],
+    };
+    expect(
+      (parseRemoteRecord({ ...instanceRecord(), snapshot }, 'instance') as InstanceRemoteRecord)
+        .snapshot.steps[1].parentSourceStepId,
+    ).toBe(rootId);
+
+    const legacySnapshot = {
+      ...snapshot,
+      steps: snapshot.steps.map((step) => ({
+        sourceStepId: step.sourceStepId,
+        title: step.title,
+        notes: step.notes,
+        assetKey: step.assetKey,
+        customImageId: step.customImageId,
+      })),
+    };
+    expect(
+      (
+        parseRemoteRecord(
+          { ...instanceRecord(), snapshot: legacySnapshot },
+          'instance',
+        ) as InstanceRemoteRecord
+      ).snapshot.steps[0].parentSourceStepId,
+    ).toBeNull();
+  });
+
+  it('rejects broken or too-deep remote snapshot subtask trees', () => {
+    const source = instanceRecord().snapshot.steps[0];
+    const missingParent = {
+      ...instanceRecord().snapshot,
+      steps: [{ ...source, parentSourceStepId: 'stp-missing-1' }],
+    };
+    expect(() =>
+      parseRemoteRecord({ ...instanceRecord(), snapshot: missingParent }, 'instance'),
+    ).toThrow(/missing parent/i);
+
+    const cycle = {
+      ...instanceRecord().snapshot,
+      steps: [
+        { ...source, sourceStepId: 'stp-00000001', parentSourceStepId: 'stp-00000002' },
+        { ...source, sourceStepId: 'stp-00000002', parentSourceStepId: 'stp-00000001' },
+      ],
+    };
+    expect(() =>
+      parseRemoteRecord({ ...instanceRecord(), snapshot: cycle }, 'instance'),
+    ).toThrow(/subtask cycle/i);
+
+    const deep = {
+      ...instanceRecord().snapshot,
+      steps: Array.from({ length: 7 }, (_, index) => ({
+        ...source,
+        sourceStepId: `stp-deep-000${index}`,
+        parentSourceStepId: index === 0 ? null : `stp-deep-000${index - 1}`,
+      })),
+    };
+    expect(() =>
+      parseRemoteRecord({ ...instanceRecord(), snapshot: deep }, 'instance'),
+    ).toThrow(/5 levels deep/i);
   });
 });

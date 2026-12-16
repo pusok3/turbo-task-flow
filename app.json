@@ -2,7 +2,7 @@
   "expo": {
     "name": "Turbo Task Flow",
     "slug": "turbo-task-flow",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "turbotaskflow",
@@ -10,9 +10,10 @@
     "backgroundColor": "#151515",
     "android": {
       "package": "com.pusok3.turbotaskflow",
-      "versionCode": 2,
+      "versionCode": 3,
       "adaptiveIcon": {
-        "backgroundColor": "#F5C63D",
+        "backgroundColor": "#151515",
+        "backgroundImage": "./assets/images/android-icon-background.png",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },

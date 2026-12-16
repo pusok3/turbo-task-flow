@@ -54,6 +54,8 @@ export type TemplateStep = SyncFields &
   SyncTimestamps & {
     id: string;
     templateId: string;
+    /** Parent checklist item when this is a nested subtask; null for a root step. */
+    parentStepId: string | null;
     sortOrder: number;
     title: string;
     notes: string;
@@ -76,6 +78,7 @@ export const TASK_STATUSES: readonly TaskStatus[] = [
 
 export type SnapshotStep = {
   sourceStepId: string;
+  parentSourceStepId: string | null;
   title: string;
   notes: string;
   assetKey: string | null;
@@ -146,6 +149,7 @@ export type Attachment = SyncFields &
 
 export type StepDraft = {
   id?: string;
+  parentStepId?: string | null;
   title: string;
   notes: string;
   assetKey: string | null;

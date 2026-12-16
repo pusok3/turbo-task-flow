@@ -31,6 +31,7 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Artwork } from '@/components/Artwork';
+import TurboLogo from '@/components/TurboLogo';
 import { useTheme } from '@/theme/ThemeProvider';
 
 export function Screen({
@@ -58,20 +59,22 @@ export function ScreenHeader({
   onBack,
   right,
   titleLines = 2,
+  compact = false,
 }: {
   title: string;
   subtitle?: string;
   onBack?: () => void;
   right?: React.ReactNode;
   titleLines?: number;
+  compact?: boolean;
 }) {
   const { colors, spacing, typography } = useTheme();
   return (
     <View
       style={{
         paddingHorizontal: spacing.lg,
-        paddingTop: spacing.sm,
-        paddingBottom: spacing.md,
+        paddingTop: compact ? spacing.xs : spacing.sm,
+        paddingBottom: compact ? spacing.xs : spacing.md,
         flexDirection: 'row',
         alignItems: 'center',
         gap: spacing.sm,
@@ -87,7 +90,14 @@ export function ScreenHeader({
       <View style={{ flex: 1, minWidth: 0 }}>
         <Text
           accessibilityRole="header"
-          style={[typography.title, { color: colors.text, fontSize: 24, lineHeight: 27 }]}
+          style={[
+            typography.title,
+            {
+              color: colors.text,
+              fontSize: compact ? 22 : 24,
+              lineHeight: compact ? 24 : 27,
+            },
+          ]}
           numberOfLines={titleLines}>
           {title}
         </Text>
@@ -103,43 +113,10 @@ export function ScreenHeader({
 }
 
 export function Wordmark({ compact = false }: { compact?: boolean }) {
-  const { colors, typography } = useTheme();
-  const size = compact ? 26 : 32;
+  const { colorScheme } = useTheme();
   return (
-    <View accessible accessibilityRole="header" accessibilityLabel="Turbo Task Flow">
-      <Text
-        style={[
-          typography.caption,
-          { color: colors.textMuted, letterSpacing: 2.6, fontSize: 9, lineHeight: 11 },
-        ]}>
-        TURBO
-      </Text>
-      <Text
-        style={[
-          typography.wordmark,
-          { color: colors.text, fontSize: size, lineHeight: size * 0.86, marginTop: 1 },
-        ]}>
-        TASK
-      </Text>
-      <Text
-        style={[
-          typography.wordmark,
-          { color: colors.text, fontSize: size, lineHeight: size * 0.86 },
-        ]}>
-        FLOWS
-      </Text>
-      <View
-        style={{
-          position: 'absolute',
-          right: -10,
-          bottom: 1,
-          width: 34,
-          height: 5,
-          borderRadius: 2,
-          backgroundColor: colors.accent,
-          transform: [{ rotate: '-52deg' }],
-        }}
-      />
+    <View accessible accessibilityRole="header" accessibilityLabel="Turbo Work Flows">
+      <TurboLogo variant="horizontal" height={compact ? 36 : 48} theme={colorScheme} />
     </View>
   );
 }

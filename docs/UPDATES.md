@@ -58,6 +58,6 @@ For this private build the release folder is **private** and both metadata and A
 
 ## Current status
 
-Release **1.1.0 (versionCode 2)** is published (`app-release.apk` + `latest.json`). On an Android 16 emulator the live **Check for Updates** authenticated to the private folder, read `latest.json`, compared versionCode 2 with the installed versionCode 2, and displayed “You're using the latest version.” The 1.1.0 signed APK was also installed over the 1.0.0 build with `adb install -r`; templates and app data were retained, and the installed version reports 1.1.0 / 2.
+Release **1.2.0 (versionCode 3)** is published (`app-release.apk` + `latest.json`). On an Android 16 emulator the live **Check for Updates** authenticated to the private folder, read `latest.json`, compared versionCode 3 with the installed versionCode 3, and displayed “You're using the latest version.” The 1.2.0 signed APK was also installed over the previous signed build with `adb install -r`; templates and app data were retained, and the installed version reports 1.2.0 / 3.
 
 Still pending live: an in-app download of a newer published version, on-device SHA-256 check, cancel, installer permission handoff, and install completion through Android's package installer. Those flows are implemented and compiled, and metadata/checksum parsing is unit-tested.

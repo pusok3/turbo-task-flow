@@ -185,21 +185,34 @@ export default function TaskScreen() {
     () => new Map(effectiveSteps.map((step) => [step.id, step])),
     [effectiveSteps],
   );
+  const visibleTreeRows = useMemo(() => {
+    const hidden = new Set<string>();
+    const visible: typeof tree.rows = [];
+    for (const row of tree.rows) {
+      const parentId = row.step.parentInstanceStepId;
+      if (parentId && hidden.has(parentId)) {
+        hidden.add(row.step.id);
+        continue;
+      }
+      visible.push(row);
+      const isExpanded = expanded[row.step.id] ?? row.hasChildren;
+      if (row.hasChildren && !isExpanded) hidden.add(row.step.id);
+    }
+    return visible;
+  }, [expanded, tree]);
+  const visibleIdSet = useMemo(
+    () => new Set(visibleTreeRows.map((row) => row.step.id)),
+    [visibleTreeRows],
+  );
+  const visibleCompletionOrder = useMemo(
+    () => tree.completionOrder.filter((id) => visibleIdSet.has(id)),
+    [tree.completionOrder, visibleIdSet],
+  );
   const nextStepId = editable
-    ? (tree.completionOrder.find((id) => !effectiveById.get(id)?.checked) ?? null)
+    ? (visibleCompletionOrder.find((id) => !effectiveById.get(id)?.checked) ?? null)
     : null;
   const hasPendingChecks = Object.keys(pendingChecks).length > 0;
   const readOnly = Boolean(task && !editable);
-
-  const subtitle = task
-    ? task.status === 'completed'
-      ? `Completed ${formatDate(task.completedAt)} · ${task.sourceTemplateTitle}`
-      : task.status === 'archived'
-        ? `Archived · ${task.sourceTemplateTitle}`
-        : task.status === 'paused'
-          ? `Paused · ${task.sourceTemplateTitle}`
-          : `${task.sourceTemplateTitle} · ${task.categoryLabel}`
-    : '';
 
   const goBack = () => {
     if (router.canGoBack()) router.back();
@@ -208,13 +221,13 @@ export default function TaskScreen() {
 
   const handleToggle = async (step: InstanceStep) => {
     if (!task || readOnly) return;
-    const index = tree.completionOrder.indexOf(step.id);
+    const index = visibleCompletionOrder.indexOf(step.id);
     const currentChecked = effectiveById.get(step.id)?.checked ?? step.checked;
     const target = !currentChecked;
     const earlierOpen =
       target &&
       index > 0 &&
-      tree.completionOrder.slice(0, index).some((id) => !effectiveById.get(id)?.checked);
+      visibleCompletionOrder.slice(0, index).some((id) => !effectiveById.get(id)?.checked);
     setPendingChecks((current) => ({ ...current, [step.id]: target }));
     try {
       await actionToggleStep(step.id, target);
@@ -482,8 +495,9 @@ export default function TaskScreen() {
     <Screen>
       <ScreenHeader
         title={task.title}
-        subtitle={subtitle}
         onBack={goBack}
+        titleLines={1}
+        compact
         right={
           <IconButton
             icon={MoreHorizontal}
@@ -497,8 +511,8 @@ export default function TaskScreen() {
       <View
         style={{
           paddingHorizontal: spacing.lg,
-          paddingTop: 2,
-          paddingBottom: spacing.md,
+          paddingTop: 0,
+          paddingBottom: spacing.sm,
           borderBottomWidth: StyleSheet.hairlineWidth,
           borderBottomColor: colors.border,
           backgroundColor: colors.background,
@@ -507,38 +521,29 @@ export default function TaskScreen() {
           <ProgressSegments
             checked={progress.checked}
             total={progress.total}
-            height={12}
+            height={10}
             style={{ flex: 1 }}
           />
+          {task.status !== 'active' ? (
+            <Text
+              style={[
+                typography.tiny,
+                {
+                  color:
+                    task.status === 'paused'
+                      ? colors.warning
+                      : task.status === 'completed'
+                        ? colors.success
+                        : colors.textMuted,
+                  fontWeight: '800',
+                },
+              ]}>
+              {task.status.toUpperCase()}
+            </Text>
+          ) : null}
           <Text style={[typography.label, { color: colors.text }]}>
             {progress.checked} / {progress.total}
           </Text>
-        </View>
-        <View
-          style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: spacing.sm,
-            marginTop: 6,
-          }}>
-          <Text style={[typography.tiny, { color: colors.textSubtle, flex: 1 }]}>
-            {readOnly ? 'Reviewing saved checklist' : 'Progress saves automatically'}
-          </Text>
-          {task.status === 'paused' ? (
-            <Text style={[typography.tiny, { color: colors.warning, fontWeight: '800' }]}>
-              PAUSED
-            </Text>
-          ) : null}
-          {task.status === 'completed' ? (
-            <Text style={[typography.tiny, { color: colors.success, fontWeight: '800' }]}>
-              COMPLETED
-            </Text>
-          ) : null}
-          {task.status === 'archived' ? (
-            <Text style={[typography.tiny, { color: colors.textMuted, fontWeight: '800' }]}>
-              ARCHIVED
-            </Text>
-          ) : null}
         </View>
       </View>
 
@@ -735,12 +740,13 @@ export default function TaskScreen() {
           </InlineNotice>
         ) : null}
 
-        {tree.rows.map(({ step, depth, childCount }) => {
+        {visibleTreeRows.map(({ step, depth, childCount, hasChildren }) => {
           const customUri = step.customImageId
             ? (data.imageUris[step.customImageId] ?? null)
             : null;
-          const hasDetails = Boolean(step.notes.trim() || step.customImageId) || editable;
-          const isExpanded = Boolean(expanded[step.id]);
+          const hasDetails =
+            Boolean(step.notes.trim() || step.customImageId || hasChildren) || editable;
+          const isExpanded = expanded[step.id] ?? hasChildren;
           const isNext = editable && nextStepId === step.id;
           const isChecked = step.checked;
           const titleContent = (
@@ -818,7 +824,10 @@ export default function TaskScreen() {
                   }
                   disabled={!hasDetails}
                   onPress={() =>
-                    setExpanded((current) => ({ ...current, [step.id]: !current[step.id] }))
+                    setExpanded((current) => ({
+                      ...current,
+                      [step.id]: !(current[step.id] ?? hasChildren),
+                    }))
                   }
                   style={({ pressed }) => [
                     styles.stepMain,

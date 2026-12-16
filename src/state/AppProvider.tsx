@@ -9,13 +9,10 @@ import {
   useRef,
   useState,
 } from 'react';
-import { Image, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 
-import {
-  APP_NAME,
-  GOOGLE_WEB_CLIENT_ID,
-  isEmbeddedGoogleDriveAuthConfigured,
-} from '@/config';
+import TurboLogo from '@/components/TurboLogo';
+import { GOOGLE_WEB_CLIENT_ID, isEmbeddedGoogleDriveAuthConfigured } from '@/config';
 import { getDatabase } from '@/db/client';
 import { DEVICE_ID_KEY, getSetting, getStoredThemeMode, setSetting, storeThemeMode } from '@/db/settings';
 import { ensureSeedData } from '@/db/workflows';
@@ -184,13 +181,9 @@ function BootLoadingScreen() {
   return (
     <View style={styles.bootRoot}>
       <StatusBar style="light" />
-      <Image
-        source={require('../../assets/art/stickers/completion-crt.png')}
-        style={styles.bootLogo}
-        resizeMode="contain"
-        accessible={false}
-      />
-      <Text style={styles.bootTitle}>{APP_NAME.toUpperCase()}</Text>
+      <View style={{ marginBottom: spacing.lg }}>
+        <TurboLogo variant="horizontal" height={54} theme="dark" />
+      </View>
       <Text style={styles.bootHint}>Loading your workflows…</Text>
     </View>
   );
@@ -217,18 +210,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: darkColors.background,
     padding: spacing.xxl,
-  },
-  bootLogo: {
-    width: 132,
-    height: 132,
-  },
-  bootTitle: {
-    marginTop: spacing.lg,
-    color: darkColors.accent,
-    fontSize: 22,
-    lineHeight: 26,
-    fontWeight: '900',
-    letterSpacing: 1.5,
   },
   bootHint: {
     marginTop: spacing.sm,
